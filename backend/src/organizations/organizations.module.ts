@@ -10,6 +10,6 @@ import { OrganizationsService } from './organizations.service.js';
   imports: [JwtModule.register({}), PrismaModule, AuthModule],
   controllers: [OrganizationsController],
   providers: [OrganizationsService, OrganizationMembershipGuard],
-  exports: [OrganizationsService],
+  exports: [OrganizationsService, OrganizationMembershipGuard],
 })
 export class OrganizationsModule {}

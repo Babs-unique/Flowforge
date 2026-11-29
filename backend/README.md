@@ -104,6 +104,24 @@ Organization updates and member management require OWNER or ADMIN access.
 Only an OWNER can assign the OWNER role or perform ownership transfer. The
 system prevents removing or demoting the final OWNER.
 
+## Workflow definitions
+
+Workflow definition routes are scoped to an organization and require an
+authenticated user who is a member of that organization. Any member can list
+and view workflows; OWNER and ADMIN can create, update, and archive them.
+Creating a workflow also creates its first DRAFT version. Workflow metadata
+updates do not modify version contents.
+
+- `POST /organizations/:organizationId/workflows`
+- `GET /organizations/:organizationId/workflows?page=1&limit=20&search=report`
+- `GET /organizations/:organizationId/workflows/:workflowId`
+- `PATCH /organizations/:organizationId/workflows/:workflowId`
+- `DELETE /organizations/:organizationId/workflows/:workflowId` (archives)
+
+Archived workflows are omitted from listings and cannot be updated through
+these routes. Workflow execution is not implemented yet; the future execution
+creation path must also reject archived workflows.
+
 ## Compile and run the project
 
 ```bash
