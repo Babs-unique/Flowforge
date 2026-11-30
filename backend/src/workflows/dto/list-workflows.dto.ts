@@ -9,11 +9,14 @@ import {
   ValidateIf,
 } from 'class-validator';
 
+export const MAX_WORKFLOW_PAGE = 1_000_000;
+
 export class ListWorkflowsDto {
   @Type(() => Number)
   @IsOptional()
   @IsInt()
   @Min(1)
+  @Max(MAX_WORKFLOW_PAGE)
   page = 1;
 
   @Type(() => Number)
