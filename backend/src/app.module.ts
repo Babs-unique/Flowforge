@@ -10,6 +10,7 @@ import { TrustedOriginGuard } from './auth/guards/trusted-origin.guard.js';
 import { validateEnvironment } from './config/env.validation.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { OrganizationsModule } from './organizations/organizations.module.js';
+import { TasksModule } from './tasks/tasks.module.js';
 import { WorkflowsModule } from './workflows/workflows.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
@@ -42,6 +43,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     AuthModule,
     OrganizationsModule,
     WorkflowsModule,
+    TasksModule,
   ],
   controllers: [AppController],
   providers: [

@@ -122,6 +122,24 @@ Archived workflows are omitted from listings and cannot be updated through
 these routes. Workflow execution is not implemented yet; the future execution
 creation path must also reject archived workflows.
 
+## Task definitions
+
+Task definitions are scoped to a workflow version and its organization.
+Members can list and read tasks; OWNER and ADMIN can create, update, and delete
+them, and writes are allowed only while the version is DRAFT. Task keys are
+lowercase kebab-case; handler keys are lowercase identifiers. Configuration
+must be a JSON object. Deletion returns a conflict while a task is referenced
+by dependencies or task executions.
+
+- `POST /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks`
+- `GET /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks?page=1&limit=20`
+- `GET /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks/:taskId`
+- `PATCH /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks/:taskId`
+- `DELETE /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks/:taskId`
+
+`handlerKey` is an identifier only. Handler registration and execution,
+dependency management, and workflow execution are not implemented.
+
 ## Compile and run the project
 
 ```bash
