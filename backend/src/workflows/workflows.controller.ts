@@ -1,0 +1,80 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Patch,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
+import { CurrentUser } from '../auth/current-user.decorator.js';
+import { AccessTokenGuard } from '../auth/guards/access-token.guard.js';
+import type { AuthenticatedUser } from '../auth/types/authenticated-user.js';
+import { OrganizationRole } from '../generated/prisma/client.js';
+import { OrganizationRoles } from '../organizations/decorators/organization-membership.decorator.js';
+import { OrganizationMembershipGuard } from '../organizations/guards/organization-membership.guard.js';
+import { CreateWorkflowDto } from './dto/create-workflow.dto.js';
+import { ListWorkflowsDto } from './dto/list-workflows.dto.js';
+import { UpdateWorkflowDto } from './dto/update-workflow.dto.js';
+import { WorkflowsService } from './workflows.service.js';
+
+@Controller('organizations/:organizationId/workflows')
+@UseGuards(AccessTokenGuard, OrganizationMembershipGuard)
+export class WorkflowsController {
+  constructor(private readonly workflows: WorkflowsService) {}
+
+  @Post()
+  @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
+  @HttpCode(HttpStatus.CREATED)
+  create(
+    @Param('organizationId') organizationId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: CreateWorkflowDto,
+  ) {
+    return this.workflows.create(organizationId, user.id, dto);
+  }
+
+  @Get()
+  list(
+    @Param('organizationId') organizationId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: ListWorkflowsDto,
+  ) {
+    return this.workflows.list(organizationId, user.id, query);
+  }
+
+  @Get(':workflowId')
+  get(
+    @Param('organizationId') organizationId: string,
+    @Param('workflowId') workflowId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.workflows.get(organizationId, workflowId, user.id);
+  }
+
+  @Patch(':workflowId')
+  @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
+  update(
+    @Param('organizationId') organizationId: string,
+    @Param('workflowId') workflowId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: UpdateWorkflowDto,
+  ) {
+    return this.workflows.update(organizationId, workflowId, user.id, dto);
+  }
+
+  @Delete(':workflowId')
+  @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  archive(
+    @Param('organizationId') organizationId: string,
+    @Param('workflowId') workflowId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.workflows.archive(organizationId, workflowId, user.id);
+  }
+}
