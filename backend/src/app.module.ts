@@ -12,6 +12,7 @@ import { PrismaModule } from './prisma/prisma.module.js';
 import { OrganizationsModule } from './organizations/organizations.module.js';
 import { TasksModule } from './tasks/tasks.module.js';
 import { WorkflowsModule } from './workflows/workflows.module.js';
+import { GraphModule } from './graph/graph.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -44,6 +45,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     OrganizationsModule,
     WorkflowsModule,
     TasksModule,
+    GraphModule,
   ],
   controllers: [AppController],
   providers: [
