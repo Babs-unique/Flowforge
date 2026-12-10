@@ -1,8 +1,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import type { Graph } from './interfaces/graph.interface.js';
 import { GraphService } from './graph.service.js';
 
 describe('GraphService', () => {
   let service: GraphService;
+  let graph: Graph;
 
   beforeEach(async () => {
     // Build a fresh Nest testing module for each test.
@@ -10,135 +12,172 @@ describe('GraphService', () => {
       providers: [GraphService],
     }).compile();
 
-    // Resolve GraphService from the testing module's dependency container.
+    // Resolve the singleton service and create isolated graph data for this test.
     service = module.get<GraphService>(GraphService);
+    graph = service.createGraph();
   });
 
-  it('creates an empty graph when the service is initialized', () => {
-    // Read the graph and task-key collection created by the constructor.
-    const graph = service.getGraph();
-    const taskKeys = service.getTaskKeys();
+  it('creates an empty graph', () => {
+    // Read the new graph's adjacency list and task keys.
+    const taskKeys = service.getTaskKeys(graph);
 
-    // Confirm both collections start empty.
+    // Confirm the new graph starts without nodes or task keys.
     expect(graph.adjacencyList.size).toBe(0);
     expect(taskKeys.size).toBe(0);
   });
 
-  it('adds a node and tracks its task key', () => {
+  it('creates separate graph instances with independent data', () => {
+    // Create a second graph and add the same key to each graph.
+    const anotherGraph = service.createGraph();
+    service.addNode(graph, 'send-email');
+    service.addNode(anotherGraph, 'create-account');
+
+    // Confirm each graph contains only the node added to that graph.
+    expect(service.getTaskKeys(graph)).toEqual(new Set(['send-email']));
+    expect(service.getTaskKeys(anotherGraph)).toEqual(
+      new Set(['create-account']),
+    );
+    expect(graph.adjacencyList).not.toBe(anotherGraph.adjacencyList);
+  });
+
+  it('adds a node with no outgoing edges', () => {
     // Add a task key to the graph.
-    service.addNode('send-email');
+    service.addNode(graph, 'send-email');
 
-    // Read the graph, neighbors, and tracked task keys after the addition.
-    const graph = service.getGraph();
-    const neighbors = service.getNeighbors('send-email');
-    const taskKeys = service.getTaskKeys();
+    // Read the node's neighbors and all graph task keys.
+    const neighbors = service.getNeighbors(graph, 'send-email');
+    const taskKeys = service.getTaskKeys(graph);
 
-    // Confirm the node exists with no outgoing edges and is tracked once.
+    // Confirm the node exists with an empty neighbor set and is tracked.
     expect(graph.adjacencyList.has('send-email')).toBe(true);
     expect(neighbors).toEqual(new Set());
     expect(taskKeys).toEqual(new Set(['send-email']));
   });
 
-  it('does not add the same node or task key more than once', () => {
+  it('rejects duplicate nodes without changing the graph', () => {
     // Add a node once so the graph contains the task key.
-    service.addNode('send-email');
+    service.addNode(graph, 'send-email');
 
-    // Try to add the same node again and verify the service rejects duplicates.
-    expect(() => service.addNode('send-email')).toThrow(
+    // Verify that adding the same node again is rejected.
+    expect(() => service.addNode(graph, 'send-email')).toThrow(
       'Duplicate node: Task "send-email" already exists.',
     );
 
-    // Read the graph and tracked keys after the rejected call.
-    const graph = service.getGraph();
-    const taskKeys = service.getTaskKeys();
-
-    // Confirm the original node and task key remain present only once.
+    // Confirm the graph still contains exactly the original node.
     expect(graph.adjacencyList.size).toBe(1);
-    expect(taskKeys).toEqual(new Set(['send-email']));
+    expect(service.getTaskKeys(graph)).toEqual(new Set(['send-email']));
   });
 
   it('rejects edges whose source or target node does not exist', () => {
-    // Try to add an edge when neither endpoint exists.
-    expect(() => service.addEdge('create-account', 'send-email')).toThrow(
+    // Verify an edge with a missing source is rejected.
+    expect(() => service.addEdge(graph, 'create-account', 'send-email')).toThrow(
       'Source node "create-account" does not exist.',
     );
 
-    // Add only the source node, then try the edge again.
-    service.addNode('create-account');
-    expect(() => service.addEdge('create-account', 'send-email')).toThrow(
+    // Add the source node and verify an edge with a missing target is rejected.
+    service.addNode(graph, 'create-account');
+    expect(() => service.addEdge(graph, 'create-account', 'send-email')).toThrow(
       'Target node "send-email" does not exist.',
     );
 
-    // Confirm rejecting either invalid edge did not create an edge.
-    expect(service.getNeighbors('create-account')).toEqual(new Set());
-    expect(service.hasNode('send-email')).toBe(false);
+    // Confirm rejected edges have not created nodes or outgoing connections.
+    expect(service.getNeighbors(graph, 'create-account')).toEqual(new Set());
+    expect(service.hasNode(graph, 'send-email')).toBe(false);
   });
 
-  it('rejects a duplicate directed edge', () => {
+  it('rejects duplicate directed edges', () => {
     // Add both endpoint nodes and create the directed edge once.
-    service.addNode('create-account');
-    service.addNode('send-email');
-    service.addEdge('create-account', 'send-email');
+    service.addNode(graph, 'create-account');
+    service.addNode(graph, 'send-email');
+    service.addEdge(graph, 'create-account', 'send-email');
 
-    // Try to add the same directed edge a second time.
-    expect(() => service.addEdge('create-account', 'send-email')).toThrow(
+    // Verify that adding the same directed edge again is rejected.
+    expect(() =>
+      service.addEdge(graph, 'create-account', 'send-email'),
+    ).toThrow(
       'Duplicate edge: Connection from "create-account" to "send-email" already exists.',
     );
 
-    // Read the source node's neighbors after the rejected duplicate.
-    const neighbors = service.getNeighbors('create-account');
-
-    // Confirm the original edge remains and no duplicate was stored.
-    expect(neighbors).toEqual(new Set(['send-email']));
-    expect(neighbors?.size).toBe(1);
+    // Confirm the original edge remains as the only outgoing connection.
+    expect(service.getNeighbors(graph, 'create-account')).toEqual(
+      new Set(['send-email']),
+    );
   });
 
   it('returns undefined for a task key that has no node', () => {
     // Request neighbors for a task key that has not been added.
-    const neighbors = service.getNeighbors('missing-task');
+    const neighbors = service.getNeighbors(graph, 'missing-task');
 
-    // Confirm the service reports that the node has no neighbor collection.
+    // Confirm no neighbor set is returned for the missing node.
     expect(neighbors).toBeUndefined();
+  });
+
+  it('returns a copy of neighbors so callers cannot mutate the graph', () => {
+    // Add two nodes and connect them with a directed edge.
+    service.addNode(graph, 'create-account');
+    service.addNode(graph, 'send-email');
+    service.addEdge(graph, 'create-account', 'send-email');
+
+    // Retrieve the source node's neighbors and modify the returned set.
+    const neighbors = service.getNeighbors(graph, 'create-account');
+    neighbors?.add('notify-admin');
+
+    // Confirm modifying the returned set did not alter the graph.
+    expect(service.getNeighbors(graph, 'create-account')).toEqual(
+      new Set(['send-email']),
+    );
   });
 
   it('reports whether a task key exists as a node', () => {
     // Add one known task key and leave another task key absent.
-    service.addNode('send-email');
+    service.addNode(graph, 'send-email');
 
     // Check node existence for both task keys.
-    const knownNodeExists = service.hasNode('send-email');
-    const missingNodeExists = service.hasNode('missing-task');
+    const knownNodeExists = service.hasNode(graph, 'send-email');
+    const missingNodeExists = service.hasNode(graph, 'missing-task');
 
     // Confirm the known node is found and the missing node is not.
     expect(knownNodeExists).toBe(true);
     expect(missingNodeExists).toBe(false);
   });
 
-  it('returns the graph with its adjacency list', () => {
-    // Add both endpoint nodes before connecting them.
-    service.addNode('create-account');
-    service.addNode('send-email');
-    service.addEdge('create-account', 'send-email');
+  it('returns a deep copy of the requested graph', () => {
+    // Add two nodes and connect them with a directed edge.
+    service.addNode(graph, 'create-account');
+    service.addNode(graph, 'send-email');
+    service.addEdge(graph, 'create-account', 'send-email');
 
-    // Retrieve the graph from the service.
-    const graph = service.getGraph();
+    // Retrieve the graph copy and modify its adjacency list.
+    const graphCopy = service.getGraph(graph);
+    graphCopy.adjacencyList.get('create-account')?.add('notify-admin');
 
-    // Confirm the graph exposes the expected adjacency list entry.
+    // Confirm the copy has the modification but the original graph does not.
+    expect(graphCopy.adjacencyList.get('create-account')).toEqual(
+      new Set(['send-email', 'notify-admin']),
+    );
     expect(graph.adjacencyList.get('create-account')).toEqual(
       new Set(['send-email']),
     );
   });
 
-  it('returns the task keys for all added nodes', () => {
+  it('returns the supplied graph directly when requested', () => {
+    // Retrieve the graph through the direct accessor.
+    const directGraph = service.getGraphDirect(graph);
+
+    // Confirm the accessor returns the same caller-owned graph object.
+    expect(directGraph).toBe(graph);
+  });
+
+  it('returns the task keys for all nodes in the supplied graph', () => {
     // Add all nodes directly because edges require existing endpoints.
-    service.addNode('create-account');
-    service.addNode('send-email');
-    service.addNode('notify-admin');
+    service.addNode(graph, 'create-account');
+    service.addNode(graph, 'send-email');
+    service.addNode(graph, 'notify-admin');
 
-    // Retrieve the tracked task keys.
-    const taskKeys = service.getTaskKeys();
+    // Retrieve the tracked task keys for this graph.
+    const taskKeys = service.getTaskKeys(graph);
 
-    // Confirm all graph nodes are represented in the task-key set.
+    // Confirm the returned task keys match this graph's nodes.
     expect(taskKeys).toEqual(
       new Set(['create-account', 'send-email', 'notify-admin']),
     );
@@ -146,23 +185,22 @@ describe('GraphService', () => {
 
   it('builds the expected adjacency list for a diamond-shaped graph', () => {
     // Add each node explicitly before creating its directed edges.
-    service.addNode('A');
-    service.addNode('B');
-    service.addNode('C');
-    service.addNode('D');
+    service.addNode(graph, 'A');
+    service.addNode(graph, 'B');
+    service.addNode(graph, 'C');
+    service.addNode(graph, 'D');
 
     // Add the requested edges: A -> B, A -> C, B -> D, and C -> D.
-    service.addEdge('A', 'B');
-    service.addEdge('A', 'C');
-    service.addEdge('B', 'D');
-    service.addEdge('C', 'D');
+    service.addEdge(graph, 'A', 'B');
+    service.addEdge(graph, 'A', 'C');
+    service.addEdge(graph, 'B', 'D');
+    service.addEdge(graph, 'C', 'D');
 
-    // Convert each neighbor Set to an array so the full adjacency list is easy to assert.
+    // Convert neighbor sets to arrays so the complete graph is easy to assert.
     const adjacencyList = Object.fromEntries(
-      [...service.getGraph().adjacencyList].map(([taskKey, neighbors]) => [
-        taskKey,
-        [...neighbors],
-      ]),
+      [...service.getGraph(graph).adjacencyList].map(
+        ([taskKey, neighbors]) => [taskKey, [...neighbors]],
+      ),
     );
 
     // Confirm every node has exactly the expected outgoing neighbors.
@@ -176,13 +214,13 @@ describe('GraphService', () => {
 
   it('preserves edge direction without adding a reverse edge', () => {
     // Add both endpoint nodes and one edge from A to B.
-    service.addNode('A');
-    service.addNode('B');
-    service.addEdge('A', 'B');
+    service.addNode(graph, 'A');
+    service.addNode(graph, 'B');
+    service.addEdge(graph, 'A', 'B');
 
     // Read the neighbors of the source and destination nodes.
-    const sourceNeighbors = service.getNeighbors('A');
-    const destinationNeighbors = service.getNeighbors('B');
+    const sourceNeighbors = service.getNeighbors(graph, 'A');
+    const destinationNeighbors = service.getNeighbors(graph, 'B');
 
     // Confirm A points to B, but B does not point back to A.
     expect(sourceNeighbors).toEqual(new Set(['B']));
@@ -190,23 +228,18 @@ describe('GraphService', () => {
   });
 
   it('rejects empty or whitespace-only task keys', () => {
-    // Try to add an empty task key and verify validation rejects it.
-    expect(() => service.addNode('')).toThrow(
+    // Verify an empty task key is rejected.
+    expect(() => service.addNode(graph, '')).toThrow(
       'Task key cannot be empty or whitespace.',
     );
 
-    // Try to add a whitespace-only task key and verify it is also rejected.
-    expect(() => service.addNode('   ')).toThrow(
+    // Verify a whitespace-only task key is also rejected.
+    expect(() => service.addNode(graph, '   ')).toThrow(
       'Task key cannot be empty or whitespace.',
     );
 
-    // Confirm neither invalid task key was added to the graph.
-    expect(service.getGraph().adjacencyList.size).toBe(0);
-    expect(service.getTaskKeys().size).toBe(0);
-  });
-
-  it('is available from the Nest testing module', () => {
-    // Confirm the test module successfully provided the service.
-    expect(service).toBeDefined();
+    // Confirm invalid task keys were not added to the graph.
+    expect(graph.adjacencyList.size).toBe(0);
+    expect(service.getTaskKeys(graph).size).toBe(0);
   });
 });

@@ -1,92 +1,79 @@
 import { Injectable } from '@nestjs/common';
-import { TaskKey, Graph } from './interfaces/graph.interface.js';
+import type { Graph, TaskKey } from './interfaces/graph.interface.js';
 
 @Injectable()
 export class GraphService {
-    private graph: Graph;
-    // private taskKeys: Set<TaskKey>;
+  createGraph(): Graph {
+    return { adjacencyList: new Map<TaskKey, Set<TaskKey>>() };
+  }
 
-    constructor() {
-        this.graph = { adjacencyList: new Map<TaskKey, Set<TaskKey>>() };
-        // this.taskKeys = new Set<TaskKey>();
+  private validateTaskKey(taskKey: TaskKey): void {
+    if (taskKey === null || taskKey === undefined) {
+      throw new Error('Task key cannot be null or undefined.');
+    }
+    if (typeof taskKey !== 'string') {
+      throw new Error('Task key must be a string.');
+    }
+    if (taskKey.trim() === '') {
+      throw new Error('Task key cannot be empty or whitespace.');
+    }
+  }
+
+  addNode(graph: Graph, taskKey: TaskKey): void {
+    this.validateTaskKey(taskKey);
+
+    if (graph.adjacencyList.has(taskKey)) {
+      throw new Error(`Duplicate node: Task "${taskKey}" already exists.`);
     }
 
-    // Helper to reject invalid or empty task keys
-    private validateTaskKey(taskKey: TaskKey): void {
-        if (taskKey === null || taskKey === undefined) {
-            throw new Error('Task key cannot be null or undefined.');
-        }
-        if (typeof taskKey !== 'string') {
-            throw new Error('Task key must be a string.');
-        }
-        if (typeof taskKey === 'string' && taskKey.trim() === '') {
-            throw new Error('Task key cannot be empty or whitespace.');
-        }
+    graph.adjacencyList.set(taskKey, new Set<TaskKey>());
+  }
+
+  addEdge(graph: Graph, from: TaskKey, to: TaskKey): void {
+    this.validateTaskKey(from);
+    this.validateTaskKey(to);
+
+    if (!graph.adjacencyList.has(from)) {
+      throw new Error(`Source node "${from}" does not exist.`);
+    }
+    if (!graph.adjacencyList.has(to)) {
+      throw new Error(`Target node "${to}" does not exist.`);
     }
 
-    addNode(taskKey: TaskKey): void {
-        // Validate key
-        this.validateTaskKey(taskKey);
-
-        // Reject duplicate nodes
-        if (this.graph.adjacencyList.has(taskKey)) {
-            throw new Error(`Duplicate node: Task "${taskKey}" already exists.`);
-        }
-
-        // Rule 5: Empty Set allows zero outgoing edges
-        this.graph.adjacencyList.set(taskKey, new Set<TaskKey>());
-        // this.taskKeys.add(taskKey);
+    const neighbors = graph.adjacencyList.get(from)!;
+    if (neighbors.has(to)) {
+      throw new Error(
+        `Duplicate edge: Connection from "${from}" to "${to}" already exists.`,
+      );
     }
 
-    addEdge(from: TaskKey, to: TaskKey): void {
-        // Validate both keys
-        this.validateTaskKey(from);
-        this.validateTaskKey(to);
+    neighbors.add(to);
+  }
 
-        // Reject edges referencing nonexistent nodes
-        if (!this.graph.adjacencyList.has(from)) {
-            throw new Error(`Source node "${from}" does not exist.`);
-        }
-        if (!this.graph.adjacencyList.has(to)) {
-            throw new Error(`Target node "${to}" does not exist.`);
-        }
+  getNeighbors(graph: Graph, taskKey: TaskKey): Set<TaskKey> | undefined {
+    this.validateTaskKey(taskKey);
+    const neighbors = graph.adjacencyList.get(taskKey);
+    return neighbors ? new Set(neighbors) : undefined;
+  }
 
-        const neighbors = this.graph.adjacencyList.get(from)!;
+  hasNode(graph: Graph, taskKey: TaskKey): boolean {
+    this.validateTaskKey(taskKey);
+    return graph.adjacencyList.has(taskKey);
+  }
 
-        // Reject duplicate edges
-        if (neighbors.has(to)) {
-            throw new Error(`Duplicate edge: Connection from "${from}" to "${to}" already exists.`);
-        }
-
-        // Rule 4: Preserves direction (from -> to only)
-        neighbors.add(to);
+  getGraph(graph: Graph): Graph {
+    const graphCopy: Graph = { adjacencyList: new Map<TaskKey, Set<TaskKey>>() };
+    for (const [key, neighbors] of graph.adjacencyList) {
+      graphCopy.adjacencyList.set(key, new Set(neighbors));
     }
+    return graphCopy;
+  }
 
-    getNeighbors(taskKey: TaskKey): Set<TaskKey> | undefined {
-        this.validateTaskKey(taskKey);
-        const neighbors = this.graph.adjacencyList.get(taskKey);
-        return neighbors ? new Set(neighbors) : undefined;
-    }
+  getGraphDirect(graph: Graph): Graph {
+    return graph;
+  }
 
-    hasNode(taskKey: TaskKey): boolean {
-        this.validateTaskKey(taskKey);
-        return this.graph.adjacencyList.has(taskKey);
-    }
-
-    getGraph(): Graph {
-        const graphCopy: Graph = { adjacencyList: new Map<TaskKey, Set<TaskKey>>() };
-        for (const [key, neighbors] of this.graph.adjacencyList.entries()) {
-            graphCopy.adjacencyList.set(key, new Set(neighbors));
-        }
-        return graphCopy;
-    }
-
-    getGraphDirect(): Graph {       
-        return this.graph;
-    }
-
-    getTaskKeys(): Set<TaskKey> {
-        // return this.taskKeys;
-        return new Set<TaskKey>(this.graph.adjacencyList.keys());
-    }
+  getTaskKeys(graph: Graph): Set<TaskKey> {
+    return new Set(graph.adjacencyList.keys());
+  }
 }
