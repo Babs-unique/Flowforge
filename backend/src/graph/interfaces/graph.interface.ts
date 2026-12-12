@@ -14,6 +14,16 @@
 
 export type TaskKey = string;
 
+export interface GraphTaskDefinition {
+  id: string;
+  taskKey: TaskKey;
+}
+
+export interface GraphTaskDependency {
+  predecessorTaskId: string;
+  dependentTaskId: string;
+}
+
 export interface Graph {
   adjacencyList: Map<TaskKey, Set<TaskKey>>;
 }

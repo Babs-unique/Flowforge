@@ -26,6 +26,89 @@ describe('GraphService', () => {
     expect(taskKeys.size).toBe(0);
   });
 
+  it('builds a fresh graph from task definitions and dependency IDs', () => {
+    // Provide database-shaped task definitions and dependencies using record IDs.
+    const taskDefinitions = [
+      { id: 'uuid-001', taskKey: 'validate-order' },
+      { id: 'uuid-002', taskKey: 'check-inventory' },
+      { id: 'uuid-003', taskKey: 'process-payment' },
+    ];
+    const dependencies = [
+      { predecessorTaskId: 'uuid-001', dependentTaskId: 'uuid-002' },
+      { predecessorTaskId: 'uuid-002', dependentTaskId: 'uuid-003' },
+    ];
+
+    // Build the graph, resolving each dependency record ID to its task key.
+    const builtGraph = service.buildGraph(taskDefinitions, dependencies);
+
+    // Confirm nodes use readable task keys and edges follow dependency direction.
+    expect([...builtGraph.adjacencyList]).toEqual([
+      ['validate-order', new Set(['check-inventory'])],
+      ['check-inventory', new Set(['process-payment'])],
+      ['process-payment', new Set()],
+    ]);
+
+    // Confirm each invocation returns a graph independent from the test graph.
+    expect(builtGraph).not.toBe(graph);
+    expect(graph.adjacencyList.size).toBe(0);
+  });
+
+  it('returns a separate graph for each build invocation', () => {
+    // Build two graphs from different task data through the same service instance.
+    const firstGraph = service.buildGraph(
+      [{ id: 'uuid-001', taskKey: 'first-task' }],
+      [],
+    );
+    const secondGraph = service.buildGraph(
+      [{ id: 'uuid-002', taskKey: 'second-task' }],
+      [],
+    );
+
+    // Confirm task nodes are not shared between build results.
+    expect(service.getTaskKeys(firstGraph)).toEqual(new Set(['first-task']));
+    expect(service.getTaskKeys(secondGraph)).toEqual(new Set(['second-task']));
+    expect(firstGraph.adjacencyList).not.toBe(secondGraph.adjacencyList);
+  });
+
+  it('rejects duplicate task keys', () => {
+    // Provide different records with the same logical task key.
+    const taskDefinitions = [
+      { id: 'uuid-001', taskKey: 'validate-order' },
+      { id: 'uuid-002', taskKey: 'validate-order' },
+    ];
+
+    // Confirm duplicate keys are rejected instead of merged into one node.
+    expect(() => service.buildGraph(taskDefinitions, [])).toThrow(
+      'Duplicate node: Task "validate-order" already exists.',
+    );
+  });
+
+  it('rejects dependencies that reference unknown task IDs', () => {
+    // Provide one known task and an edge whose predecessor ID is unknown.
+    const taskDefinitions = [{ id: 'uuid-001', taskKey: 'validate-order' }];
+    const dependencies = [
+      { predecessorTaskId: 'missing-id', dependentTaskId: 'uuid-001' },
+    ];
+
+    // Confirm the builder identifies the missing predecessor reference.
+    expect(() => service.buildGraph(taskDefinitions, dependencies)).toThrow(
+      'Dependency references unknown predecessor task ID: "missing-id".',
+    );
+  });
+
+  it('rejects dependencies whose dependent task ID is unknown', () => {
+    // Provide one known task and a dependency to an unknown task ID.
+    const taskDefinitions = [{ id: 'uuid-001', taskKey: 'validate-order' }];
+    const dependencies = [
+      { predecessorTaskId: 'uuid-001', dependentTaskId: 'missing-id' },
+    ];
+
+    // Confirm the builder identifies the missing dependent reference.
+    expect(() => service.buildGraph(taskDefinitions, dependencies)).toThrow(
+      'Dependency references unknown dependent task ID: "missing-id".',
+    );
+  });
+
   it('creates separate graph instances with independent data', () => {
     // Create a second graph and add the same key to each graph.
     const anotherGraph = service.createGraph();
