@@ -3,6 +3,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { AuthModule } from '../auth/auth.module.js';
 import { OrganizationsModule } from '../organizations/organizations.module.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
+import { TaskDependenciesController } from './task-dependencies.controller.js';
 import { TasksController } from './tasks.controller.js';
 import { TasksService } from './tasks.service.js';
 
@@ -13,7 +14,7 @@ import { TasksService } from './tasks.service.js';
     OrganizationsModule,
     PrismaModule,
   ],
-  controllers: [TasksController],
+  controllers: [TasksController, TaskDependenciesController],
   providers: [TasksService],
 })
 export class TasksModule {}

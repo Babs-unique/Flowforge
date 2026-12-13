@@ -6,13 +6,16 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  DependencyCondition,
   OrganizationRole,
   Prisma,
-  WorkflowVersionStatus,
 } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { lockDraftWorkflowVersion } from '../workflows/workflow-version-mutations.js';
 import type { CreateTaskDto } from './dto/create-task.dto.js';
+import type { CreateTaskDependencyDto } from './dto/create-task-dependency.dto.js';
 import type { ListTasksDto } from './dto/list-tasks.dto.js';
+import type { UpdateTaskDependencyDto } from './dto/update-task-dependency.dto.js';
 import type { UpdateTaskDto } from './dto/update-task.dto.js';
 
 const EDIT_ROLES: OrganizationRole[] = [
@@ -31,20 +34,18 @@ export class TasksService {
     userId: string,
     dto: CreateTaskDto,
   ) {
-    validateRetryDelays(
-      dto.retryInitialDelaySeconds ?? 5,
-      dto.retryMaxDelaySeconds ?? 300,
-    );
-
     try {
       return await this.prisma.$transaction(async (transaction) => {
         await this.requireRole(transaction, organizationId, userId);
-        await this.requireVersion(
+        await lockDraftWorkflowVersion(
           transaction,
           organizationId,
           workflowId,
           versionId,
-          true,
+        );
+        validateRetryDelays(
+          dto.retryInitialDelaySeconds ?? 5,
+          dto.retryMaxDelaySeconds ?? 300,
         );
 
         return transaction.taskDefinition.create({
@@ -94,7 +95,6 @@ export class TasksService {
       organizationId,
       workflowId,
       versionId,
-      false,
     );
 
     const page = query.page ?? 1;
@@ -132,7 +132,6 @@ export class TasksService {
       organizationId,
       workflowId,
       versionId,
-      false,
     );
 
     const task = await this.prisma.taskDefinition.findFirst({
@@ -155,12 +154,11 @@ export class TasksService {
     try {
       return await this.prisma.$transaction(async (transaction) => {
         await this.requireRole(transaction, organizationId, userId);
-        await this.requireVersion(
+        await lockDraftWorkflowVersion(
           transaction,
           organizationId,
           workflowId,
           versionId,
-          true,
         );
 
         const existing = await transaction.taskDefinition.findFirst({
@@ -239,12 +237,11 @@ export class TasksService {
     try {
       await this.prisma.$transaction(async (transaction) => {
         await this.requireRole(transaction, organizationId, userId);
-        await this.requireVersion(
+        await lockDraftWorkflowVersion(
           transaction,
           organizationId,
           workflowId,
           versionId,
-          true,
         );
 
         const task = await transaction.taskDefinition.findFirst({
@@ -286,6 +283,153 @@ export class TasksService {
     }
   }
 
+  async createDependency(
+    organizationId: string,
+    workflowId: string,
+    versionId: string,
+    userId: string,
+    dto: CreateTaskDependencyDto,
+  ) {
+    try {
+      return await this.prisma.$transaction(async (transaction) => {
+        await this.requireRole(transaction, organizationId, userId);
+        await lockDraftWorkflowVersion(
+          transaction,
+          organizationId,
+          workflowId,
+          versionId,
+        );
+        await this.requireDependencyTasks(
+          transaction,
+          versionId,
+          dto.predecessorTaskId,
+          dto.dependentTaskId,
+        );
+
+        return transaction.taskDependency.create({
+          data: {
+            workflowVersionId: versionId,
+            predecessorTaskId: dto.predecessorTaskId,
+            dependentTaskId: dto.dependentTaskId,
+            condition: dto.condition ?? DependencyCondition.SUCCESS,
+          },
+        });
+      });
+    } catch (error) {
+      if (isPrismaCode(error, 'P2002')) {
+        throw new ConflictException(
+          'A dependency already exists between these tasks',
+        );
+      }
+      if (isPrismaCode(error, 'P2003')) {
+        throw new BadRequestException(
+          'Dependency tasks must belong to the selected workflow version',
+        );
+      }
+      throw error;
+    }
+  }
+
+  async updateDependency(
+    organizationId: string,
+    workflowId: string,
+    versionId: string,
+    dependencyId: string,
+    userId: string,
+    dto: UpdateTaskDependencyDto,
+  ) {
+    try {
+      return await this.prisma.$transaction(async (transaction) => {
+        await this.requireRole(transaction, organizationId, userId);
+        await lockDraftWorkflowVersion(
+          transaction,
+          organizationId,
+          workflowId,
+          versionId,
+        );
+
+        const existing = await transaction.taskDependency.findFirst({
+          where: { id: dependencyId, workflowVersionId: versionId },
+          select: {
+            predecessorTaskId: true,
+            dependentTaskId: true,
+          },
+        });
+        if (!existing) {
+          throw new NotFoundException('Task dependency not found');
+        }
+
+        const predecessorTaskId =
+          dto.predecessorTaskId ?? existing.predecessorTaskId;
+        const dependentTaskId = dto.dependentTaskId ?? existing.dependentTaskId;
+        await this.requireDependencyTasks(
+          transaction,
+          versionId,
+          predecessorTaskId,
+          dependentTaskId,
+        );
+
+        const result = await transaction.taskDependency.updateMany({
+          where: { id: dependencyId, workflowVersionId: versionId },
+          data: {
+            ...(dto.predecessorTaskId !== undefined
+              ? { predecessorTaskId: dto.predecessorTaskId }
+              : {}),
+            ...(dto.dependentTaskId !== undefined
+              ? { dependentTaskId: dto.dependentTaskId }
+              : {}),
+            ...(dto.condition !== undefined
+              ? { condition: dto.condition }
+              : {}),
+          },
+        });
+        if (result.count !== 1) {
+          throw new NotFoundException('Task dependency not found');
+        }
+        return transaction.taskDependency.findFirstOrThrow({
+          where: { id: dependencyId, workflowVersionId: versionId },
+        });
+      });
+    } catch (error) {
+      if (isPrismaCode(error, 'P2002')) {
+        throw new ConflictException(
+          'A dependency already exists between these tasks',
+        );
+      }
+      if (isPrismaCode(error, 'P2003')) {
+        throw new BadRequestException(
+          'Dependency tasks must belong to the selected workflow version',
+        );
+      }
+      throw error;
+    }
+  }
+
+  async deleteDependency(
+    organizationId: string,
+    workflowId: string,
+    versionId: string,
+    dependencyId: string,
+    userId: string,
+  ): Promise<void> {
+    await this.prisma.$transaction(async (transaction) => {
+      await this.requireRole(transaction, organizationId, userId);
+      await lockDraftWorkflowVersion(
+        transaction,
+        organizationId,
+        workflowId,
+        versionId,
+      );
+
+      const result = await transaction.taskDependency.deleteMany({
+        where: { id: dependencyId, workflowVersionId: versionId },
+      });
+      if (result.count !== 1) {
+        throw new NotFoundException('Task dependency not found');
+      }
+    });
+  }
+
   private async requireRole(
     transaction: Prisma.TransactionClient,
     organizationId: string,
@@ -325,7 +469,6 @@ export class TasksService {
     organizationId: string,
     workflowId: string,
     versionId: string,
-    requireDraft: boolean,
   ) {
     const version = await client.workflowVersion.findFirst({
       where: {
@@ -335,22 +478,36 @@ export class TasksService {
       },
       select: {
         id: true,
-        status: true,
         workflow: { select: { archivedAt: true } },
       },
     });
     if (!version) {
       throw new NotFoundException('Workflow version not found');
     }
-    if (requireDraft && version.workflow.archivedAt !== null) {
-      throw new ConflictException('Archived workflows cannot be modified');
+    return version;
+  }
+
+  private async requireDependencyTasks(
+    transaction: Prisma.TransactionClient,
+    versionId: string,
+    predecessorTaskId: string,
+    dependentTaskId: string,
+  ): Promise<void> {
+    if (predecessorTaskId === dependentTaskId) {
+      throw new BadRequestException('A task cannot depend on itself');
     }
-    if (requireDraft && version.status !== WorkflowVersionStatus.DRAFT) {
-      throw new ConflictException(
-        'Task definitions can only be modified in DRAFT versions',
+    const tasks = await transaction.taskDefinition.findMany({
+      where: {
+        id: { in: [predecessorTaskId, dependentTaskId] },
+        workflowVersionId: versionId,
+      },
+      select: { id: true },
+    });
+    if (tasks.length !== 2) {
+      throw new BadRequestException(
+        'Dependency tasks must belong to the selected workflow version',
       );
     }
-    return version;
   }
 }
 
