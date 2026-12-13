@@ -122,6 +122,15 @@ Archived workflows are omitted from listings and cannot be updated through
 these routes. Workflow execution is not implemented yet; the future execution
 creation path must also reject archived workflows.
 
+OWNER and ADMIN can create a new DRAFT version with
+`POST /organizations/:organizationId/workflows/:workflowId/versions`. The
+highest-numbered existing version is copied, including task definitions and
+dependencies; copied tasks receive new IDs and dependencies are rewired. Version
+status does not affect the source selection, so archived versions remain in
+history and can be used as the source for a new draft. A workflow with no
+versions starts at version 1. Version creation is serialized per workflow;
+archived workflows cannot receive new versions.
+
 ## Task definitions
 
 Task definitions are scoped to a workflow version and its organization.

@@ -38,6 +38,17 @@ export class WorkflowsController {
     return this.workflows.create(organizationId, user.id, dto);
   }
 
+  @Post(':workflowId/versions')
+  @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
+  @HttpCode(HttpStatus.CREATED)
+  createVersion(
+    @Param('organizationId') organizationId: string,
+    @Param('workflowId') workflowId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.workflows.createVersion(organizationId, workflowId, user.id);
+  }
+
   @Get()
   list(
     @Param('organizationId') organizationId: string,

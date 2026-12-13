@@ -210,6 +210,151 @@ export class WorkflowsService {
     });
   }
 
+  async createVersion(
+    organizationId: string,
+    workflowId: string,
+    userId: string,
+  ) {
+    return this.prisma.$transaction(async (transaction) => {
+      await this.requireRole(transaction, organizationId, userId, EDIT_ROLES);
+
+      const workflows = await transaction.$queryRaw<
+        { id: string; archivedAt: Date | null }[]
+      >`
+        SELECT "id", "archivedAt"
+        FROM "Workflow"
+        WHERE "id" = ${workflowId}::uuid
+          AND "organizationId" = ${organizationId}::uuid
+        FOR UPDATE
+      `;
+      const workflow = workflows[0];
+      if (!workflow) {
+        throw new NotFoundException('Workflow not found');
+      }
+      if (workflow.archivedAt) {
+        throw new ConflictException(
+          'Archived workflows cannot have new versions',
+        );
+      }
+
+      const source = await transaction.workflowVersion.findFirst({
+        where: { workflowId, organizationId },
+        orderBy: { versionNumber: 'desc' },
+        select: {
+          id: true,
+          versionNumber: true,
+          taskDefinitions: {
+            select: {
+              id: true,
+              taskKey: true,
+              name: true,
+              description: true,
+              handlerKey: true,
+              configuration: true,
+              timeoutSeconds: true,
+              maxAttempts: true,
+              retryInitialDelaySeconds: true,
+              retryMaxDelaySeconds: true,
+              retryBackoffMultiplier: true,
+            },
+          },
+        },
+      });
+
+      const version = await transaction.workflowVersion.create({
+        data: {
+          workflowId,
+          organizationId,
+          versionNumber: (source?.versionNumber ?? 0) + 1,
+          status: WorkflowVersionStatus.DRAFT,
+        },
+        select: {
+          id: true,
+          workflowId: true,
+          organizationId: true,
+          versionNumber: true,
+          status: true,
+          createdAt: true,
+        },
+      }).catch((error: unknown) => {
+        if (
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === 'P2002'
+        ) {
+          throw new ConflictException(
+            'A workflow version with this number already exists',
+          );
+        }
+        throw error;
+      });
+
+      const taskIdMap = new Map<string, string>();
+      const taskDefinitions = [];
+      for (const task of source?.taskDefinitions ?? []) {
+        const createdTask = await transaction.taskDefinition.create({
+          data: {
+            workflowVersionId: version.id,
+            taskKey: task.taskKey,
+            name: task.name,
+            description: task.description,
+            handlerKey: task.handlerKey,
+            configuration: task.configuration as Prisma.InputJsonValue,
+            timeoutSeconds: task.timeoutSeconds,
+            maxAttempts: task.maxAttempts,
+            retryInitialDelaySeconds: task.retryInitialDelaySeconds,
+            retryMaxDelaySeconds: task.retryMaxDelaySeconds,
+            retryBackoffMultiplier: task.retryBackoffMultiplier,
+          },
+        });
+        taskIdMap.set(task.id, createdTask.id);
+        taskDefinitions.push(createdTask);
+      }
+
+      const dependencies = source
+        ? await transaction.taskDependency.findMany({
+            where: { workflowVersionId: source.id },
+            select: {
+              predecessorTaskId: true,
+              dependentTaskId: true,
+              condition: true,
+            },
+          })
+        : [];
+      const clonedDependencies = dependencies.map((dependency) => {
+        const predecessorTaskId = taskIdMap.get(dependency.predecessorTaskId);
+        const dependentTaskId = taskIdMap.get(dependency.dependentTaskId);
+        if (!predecessorTaskId || !dependentTaskId) {
+          throw new ConflictException(
+            'Workflow version contains an invalid task dependency',
+          );
+        }
+        return {
+          workflowVersionId: version.id,
+          predecessorTaskId,
+          dependentTaskId,
+          condition: dependency.condition,
+        };
+      });
+      if (clonedDependencies.length > 0) {
+        await transaction.taskDependency.createMany({
+          data: clonedDependencies,
+        });
+      }
+
+      return {
+        ...version,
+        taskDefinitions,
+        dependencies: clonedDependencies.map(
+          ({ predecessorTaskId, dependentTaskId, condition }) => ({
+            predecessorTaskId,
+            dependentTaskId,
+            condition,
+          }),
+        ),
+      };
+    });
+  }
+
   private async requireMembership(
     client: Prisma.TransactionClient | PrismaService,
     organizationId: string,
