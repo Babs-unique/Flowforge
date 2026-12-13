@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, UnprocessableEntityException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { Graph } from './interfaces/graph.interface.js';
 import { GraphService } from './graph.service.js';
@@ -24,6 +24,13 @@ export class WorkflowGraphService {
       }),
     ]);
 
-    return this.graphService.buildGraph(taskDefinitions, dependencies);
+    const graph = this.graphService.buildGraph(taskDefinitions, dependencies);
+    if (this.graphService.hasCycle(graph)) {
+      throw new UnprocessableEntityException(
+        'Workflow version dependencies contain a cycle.',
+      );
+    }
+
+    return graph;
   }
 }

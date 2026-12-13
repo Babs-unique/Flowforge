@@ -1,3 +1,4 @@
+import { UnprocessableEntityException } from '@nestjs/common';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { GraphService } from './graph.service.js';
 import { WorkflowGraphService } from './workflowGraph.service.js';
@@ -46,5 +47,37 @@ describe('WorkflowGraphService', () => {
       ['check-inventory', new Set()],
       ['validate-order', new Set(['check-inventory'])],
     ]);
+    expect(graphService.hasCycle(graph)).toBe(false);
+  });
+
+  it('rejects a workflow version whose dependencies contain a cycle', async () => {
+    // Return tasks with dependencies that form a directed cycle.
+    const prisma = {
+      taskDefinition: {
+        findMany: vi.fn().mockResolvedValue([
+          { id: 'uuid-001', taskKey: 'validate-order' },
+          { id: 'uuid-002', taskKey: 'check-inventory' },
+        ]),
+      },
+      taskDependency: {
+        findMany: vi.fn().mockResolvedValue([
+          { predecessorTaskId: 'uuid-001', dependentTaskId: 'uuid-002' },
+          { predecessorTaskId: 'uuid-002', dependentTaskId: 'uuid-001' },
+        ]),
+      },
+    };
+    const workflowGraphService = new WorkflowGraphService(
+      prisma as unknown as PrismaService,
+      new GraphService(),
+    );
+
+    // Build once, then verify the same rejection has the expected type and message.
+    const buildPromise = workflowGraphService.buildGraph('version-with-cycle');
+    await expect(buildPromise).rejects.toBeInstanceOf(
+      UnprocessableEntityException,
+    );
+    await expect(buildPromise).rejects.toThrow(
+      'Workflow version dependencies contain a cycle.',
+    );
   });
 });
