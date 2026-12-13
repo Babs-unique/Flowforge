@@ -32,8 +32,8 @@ export class TaskDependenciesController {
   @HttpCode(HttpStatus.CREATED)
   create(
     @Param('organizationId') organizationId: string,
-    @Param('workflowId') workflowId: string,
-    @Param('versionId') versionId: string,
+    @Param('workflowId', ParseUUIDPipe) workflowId: string,
+    @Param('versionId', ParseUUIDPipe) versionId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: CreateTaskDependencyDto,
   ) {
@@ -50,8 +50,8 @@ export class TaskDependenciesController {
   @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
   update(
     @Param('organizationId') organizationId: string,
-    @Param('workflowId') workflowId: string,
-    @Param('versionId') versionId: string,
+    @Param('workflowId', ParseUUIDPipe) workflowId: string,
+    @Param('versionId', ParseUUIDPipe) versionId: string,
     @Param('dependencyId', ParseUUIDPipe) dependencyId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: UpdateTaskDependencyDto,
@@ -71,8 +71,8 @@ export class TaskDependenciesController {
   @HttpCode(HttpStatus.NO_CONTENT)
   delete(
     @Param('organizationId') organizationId: string,
-    @Param('workflowId') workflowId: string,
-    @Param('versionId') versionId: string,
+    @Param('workflowId', ParseUUIDPipe) workflowId: string,
+    @Param('versionId', ParseUUIDPipe) versionId: string,
     @Param('dependencyId', ParseUUIDPipe) dependencyId: string,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<void> {
