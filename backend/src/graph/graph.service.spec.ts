@@ -310,6 +310,73 @@ describe('GraphService', () => {
     expect(destinationNeighbors).toEqual(new Set());
   });
 
+  it('reports no cycle for an empty graph', () => {
+    // Check the fresh graph, which contains no nodes or edges.
+    const hasCycle = service.hasCycle(graph);
+
+    // An empty graph is acyclic.
+    expect(hasCycle).toBe(false);
+  });
+
+  it('reports no cycle for a directed acyclic graph', () => {
+    // Add a branching graph where both paths converge at D.
+    service.addNode(graph, 'A');
+    service.addNode(graph, 'B');
+    service.addNode(graph, 'C');
+    service.addNode(graph, 'D');
+    service.addEdge(graph, 'A', 'B');
+    service.addEdge(graph, 'A', 'C');
+    service.addEdge(graph, 'B', 'D');
+    service.addEdge(graph, 'C', 'D');
+
+    // Kahn's algorithm can visit every node because the graph has no cycle.
+    const hasCycle = service.hasCycle(graph);
+
+    expect(hasCycle).toBe(false);
+  });
+
+  it('reports a cycle when directed edges form a loop', () => {
+    // Add three nodes connected in a directed loop.
+    service.addNode(graph, 'A');
+    service.addNode(graph, 'B');
+    service.addNode(graph, 'C');
+    service.addEdge(graph, 'A', 'B');
+    service.addEdge(graph, 'B', 'C');
+    service.addEdge(graph, 'C', 'A');
+
+    // No node in the loop can be removed by Kahn's zero-indegree process.
+    const hasCycle = service.hasCycle(graph);
+
+    expect(hasCycle).toBe(true);
+  });
+
+  it('detects a cycle even when another disconnected component is acyclic', () => {
+    // Add a two-node cycle and a separate one-way edge.
+    service.addNode(graph, 'A');
+    service.addNode(graph, 'B');
+    service.addNode(graph, 'C');
+    service.addNode(graph, 'D');
+    service.addEdge(graph, 'A', 'B');
+    service.addEdge(graph, 'B', 'A');
+    service.addEdge(graph, 'C', 'D');
+
+    // The acyclic component can be processed, but nodes A and B remain.
+    const hasCycle = service.hasCycle(graph);
+
+    expect(hasCycle).toBe(true);
+  });
+
+  it('reports a self-loop as a cycle', () => {
+    // Add one node with a directed edge back to itself.
+    service.addNode(graph, 'A');
+    service.addEdge(graph, 'A', 'A');
+
+    // Its indegree never reaches zero during Kahn's algorithm.
+    const hasCycle = service.hasCycle(graph);
+
+    expect(hasCycle).toBe(true);
+  });
+
   it('rejects empty or whitespace-only task keys', () => {
     // Verify an empty task key is rejected.
     expect(() => service.addNode(graph, '')).toThrow(

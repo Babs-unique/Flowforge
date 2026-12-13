@@ -146,4 +146,41 @@ export class GraphService {
   getTaskKeys(graph: Graph): Set<TaskKey> {
     return new Set(graph.adjacencyList.keys());
   }
+
+  hasCycle(graph: Graph): boolean {
+    const indegree = new Map<TaskKey, number>();
+
+    for (const [taskKey, neighbors] of graph.adjacencyList) {
+      if (!indegree.has(taskKey)) {
+        indegree.set(taskKey, 0);
+      }
+      for (const neighbor of neighbors) {
+        indegree.set(neighbor, (indegree.get(neighbor) || 0) + 1);
+      }
+    }
+
+    const queue: TaskKey[] = [];
+    for (const [taskKey, degree] of indegree) {
+      if (degree === 0) {
+        queue.push(taskKey);
+      }
+    }
+    let head = 0;
+    let visitedCount = 0;
+
+    while (head < queue.length) {
+      const current = queue[head];
+      head++;
+      visitedCount++;
+
+      for (const neighbor of graph.adjacencyList.get(current) || []) {
+        indegree.set(neighbor, indegree.get(neighbor)! - 1);
+        if (indegree.get(neighbor) === 0) {
+          queue.push(neighbor);
+        }
+      }
+    }
+
+    return visitedCount !== graph.adjacencyList.size;
+  }
 }
