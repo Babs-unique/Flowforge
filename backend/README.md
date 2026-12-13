@@ -55,8 +55,10 @@ $ npx prisma migrate dev
 
 Do not use `prisma migrate reset` on a database with data. Published workflow
 versions must be treated as immutable by application code, and dependency
-cycle detection belongs in the Graph Module; neither policy is implemented by
-this schema-only change. Write each domain change and its `Outbox` row in one
+cycle detection belongs in the Graph Module. Task and dependency mutations
+lock the scoped `WorkflowVersion` row before checking its status; a future
+publisher must acquire this same row lock before changing version status.
+Write each domain change and its `Outbox` row in one
 database transaction. Outbox delivery is at-least-once, so consumers should
 deduplicate by outbox ID; arbitrary external side effects are not exactly-once.
 `npm run build` generates the Prisma Client automatically. Add models to the
@@ -146,8 +148,16 @@ by dependencies or task executions.
 - `PATCH /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks/:taskId`
 - `DELETE /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks/:taskId`
 
-`handlerKey` is an identifier only. Handler registration and execution,
-dependency management, and workflow execution are not implemented.
+`handlerKey` is an identifier only. Handler registration, dependency graph
+validation, and workflow execution are not implemented.
+
+OWNER and ADMIN can also create, update, and delete task dependencies in a
+DRAFT version. Both referenced tasks must belong to that version; duplicate
+edges return a conflict. Dependency mutations do not perform DAG validation.
+
+- `POST /organizations/:organizationId/workflows/:workflowId/versions/:versionId/dependencies`
+- `PATCH /organizations/:organizationId/workflows/:workflowId/versions/:versionId/dependencies/:dependencyId`
+- `DELETE /organizations/:organizationId/workflows/:workflowId/versions/:versionId/dependencies/:dependencyId`
 
 ## Compile and run the project
 

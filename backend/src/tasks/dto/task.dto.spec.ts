@@ -2,7 +2,9 @@ import 'reflect-metadata';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { CreateTaskDto } from './create-task.dto.js';
+import { CreateTaskDependencyDto } from './create-task-dependency.dto.js';
 import { UpdateTaskDto } from './update-task.dto.js';
+import { UpdateTaskDependencyDto } from './update-task-dependency.dto.js';
 
 describe('Task definition DTOs', () => {
   const validTask = {
@@ -43,6 +45,33 @@ describe('Task definition DTOs', () => {
     const errors = await validate(dto);
     expect(errors.map((error) => error.property)).toEqual(
       expect.arrayContaining(['handlerKey', 'configuration', 'maxAttempts']),
+    );
+  });
+
+  it('validates dependency task IDs and conditions', async () => {
+    const valid = plainToInstance(CreateTaskDependencyDto, {
+      predecessorTaskId: '4a79c6be-20a6-44d8-9d8e-1fb6fae17d95',
+      dependentTaskId: '20cc4f08-e68a-4a46-9e1d-39df7cd22d8b',
+    });
+    await expect(validate(valid)).resolves.toHaveLength(0);
+
+    const invalid = plainToInstance(CreateTaskDependencyDto, {
+      predecessorTaskId: 'not-a-uuid',
+      dependentTaskId: '20cc4f08-e68a-4a46-9e1d-39df7cd22d8b',
+      condition: 'ALWAYS',
+    });
+    const errors = await validate(invalid);
+    expect(errors.map((error) => error.property)).toEqual(
+      expect.arrayContaining(['predecessorTaskId', 'condition']),
+    );
+
+    const invalidUpdate = plainToInstance(UpdateTaskDependencyDto, {
+      dependentTaskId: null,
+      condition: 'ALWAYS',
+    });
+    const updateErrors = await validate(invalidUpdate);
+    expect(updateErrors.map((error) => error.property)).toEqual(
+      expect.arrayContaining(['dependentTaskId', 'condition']),
     );
   });
 });
