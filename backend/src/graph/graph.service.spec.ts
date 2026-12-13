@@ -109,6 +109,25 @@ describe('GraphService', () => {
     );
   });
 
+  it('rejects duplicate dependency records during graph construction', () => {
+    // Provide two task definitions and the same dependency twice.
+    const taskDefinitions = [
+      { id: 'uuid-001', taskKey: 'validate-order' },
+      { id: 'uuid-002', taskKey: 'check-inventory' },
+    ];
+    const dependency = {
+      predecessorTaskId: 'uuid-001',
+      dependentTaskId: 'uuid-002',
+    };
+
+    // Confirm the repeated dependency is rejected as a duplicate graph edge.
+    expect(() =>
+      service.buildGraph(taskDefinitions, [dependency, dependency]),
+    ).toThrow(
+      'Duplicate edge: Connection from "validate-order" to "check-inventory" already exists.',
+    );
+  });
+
   it('creates separate graph instances with independent data', () => {
     // Create a second graph and add the same key to each graph.
     const anotherGraph = service.createGraph();
@@ -447,6 +466,36 @@ describe('GraphService', () => {
 
     // Confirm sorting leaves the original nodes and edges unchanged.
     expect(graph).toEqual(originalGraph);
+  });
+
+  it('returns an empty ordering for an empty graph', () => {
+    // Sort a new graph that has no nodes or edges.
+    const order = service.topologicalSort(graph);
+
+    // An empty DAG has an empty topological ordering.
+    expect(order).toEqual([]);
+  });
+
+  it('returns the single node in a one-node graph', () => {
+    // Add one node without any dependencies.
+    service.addNode(graph, 'only-task');
+
+    // Sort the graph and confirm its sole node is returned.
+    expect(service.topologicalSort(graph)).toEqual(['only-task']);
+  });
+
+  it('includes every disconnected node exactly once in the ordering', () => {
+    // Add three nodes without edges between them.
+    service.addNode(graph, 'task-a');
+    service.addNode(graph, 'task-b');
+    service.addNode(graph, 'task-c');
+
+    // Sort and compare membership without requiring a particular order.
+    const order = service.topologicalSort(graph);
+
+    // Every disconnected node appears exactly once; their relative order is free.
+    expect(order).toHaveLength(3);
+    expect(new Set(order)).toEqual(new Set(['task-a', 'task-b', 'task-c']));
   });
 
   it('throws a meaningful error when topological sorting a cyclic graph', () => {
