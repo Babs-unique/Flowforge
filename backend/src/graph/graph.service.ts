@@ -8,6 +8,43 @@ import type {
 
 @Injectable()
 export class GraphService {
+   private getKahnOrder(graph: Graph): TaskKey[] {
+    const indegree = new Map<TaskKey, number>();
+
+    for (const taskKey of graph.adjacencyList.keys()) {
+      indegree.set(taskKey, 0);
+    }
+    for (const neighbors of graph.adjacencyList.values()) {
+      for (const neighbor of neighbors) {
+        indegree.set(neighbor, (indegree.get(neighbor) || 0) + 1);
+      }
+    }
+
+    const queue: TaskKey[] = [];
+    for (const [taskKey, degree] of indegree) {
+      if (degree === 0) {
+        queue.push(taskKey);
+      }
+    }
+
+    let head = 0;
+    const order: TaskKey[] = [];
+
+    while (head < queue.length) {
+      const current = queue[head];
+      head++;
+      order.push(current);
+
+      for (const neighbor of graph.adjacencyList.get(current) || []) {
+        indegree.set(neighbor, indegree.get(neighbor)! - 1);
+        if (indegree.get(neighbor) === 0) {
+          queue.push(neighbor);
+        }
+      }
+    }
+
+    return order;
+  }
   createGraph(): Graph {
     return { adjacencyList: new Map<TaskKey, Set<TaskKey>>() };
   }
@@ -148,39 +185,15 @@ export class GraphService {
   }
 
   hasCycle(graph: Graph): boolean {
-    const indegree = new Map<TaskKey, number>();
+    return this.getKahnOrder(graph).length !== graph.adjacencyList.size;
+  }
 
-    for (const [taskKey, neighbors] of graph.adjacencyList) {
-      if (!indegree.has(taskKey)) {
-        indegree.set(taskKey, 0);
-      }
-      for (const neighbor of neighbors) {
-        indegree.set(neighbor, (indegree.get(neighbor) || 0) + 1);
-      }
+  topologicalSort(graph: Graph): TaskKey[] {
+    const order = this.getKahnOrder(graph);
+    if (order.length !== graph.adjacencyList.size) {
+      throw new Error('Cannot compute a topological ordering: graph contains a cycle.');
     }
 
-    const queue: TaskKey[] = [];
-    for (const [taskKey, degree] of indegree) {
-      if (degree === 0) {
-        queue.push(taskKey);
-      }
-    }
-    let head = 0;
-    let visitedCount = 0;
-
-    while (head < queue.length) {
-      const current = queue[head];
-      head++;
-      visitedCount++;
-
-      for (const neighbor of graph.adjacencyList.get(current) || []) {
-        indegree.set(neighbor, indegree.get(neighbor)! - 1);
-        if (indegree.get(neighbor) === 0) {
-          queue.push(neighbor);
-        }
-      }
-    }
-
-    return visitedCount !== graph.adjacencyList.size;
+    return order;
   }
 }

@@ -318,6 +318,26 @@ describe('GraphService', () => {
     expect(hasCycle).toBe(false);
   });
 
+  it('reports no cycle for a single node', () => {
+    // Add one task with no outgoing edges.
+    service.addNode(graph, 'A');
+
+    // A single node has no path back to itself.
+    expect(service.hasCycle(graph)).toBe(false);
+  });
+
+  it('reports no cycle for a linear DAG', () => {
+    // Add three tasks connected in one direction.
+    service.addNode(graph, 'A');
+    service.addNode(graph, 'B');
+    service.addNode(graph, 'C');
+    service.addEdge(graph, 'A', 'B');
+    service.addEdge(graph, 'B', 'C');
+
+    // Every task can be visited in topological order A, B, C.
+    expect(service.hasCycle(graph)).toBe(false);
+  });
+
   it('reports no cycle for a directed acyclic graph', () => {
     // Add a branching graph where both paths converge at D.
     service.addNode(graph, 'A');
@@ -333,6 +353,16 @@ describe('GraphService', () => {
     const hasCycle = service.hasCycle(graph);
 
     expect(hasCycle).toBe(false);
+  });
+
+  it('reports no cycle when all nodes are disconnected', () => {
+    // Add multiple nodes without connecting them.
+    service.addNode(graph, 'A');
+    service.addNode(graph, 'B');
+    service.addNode(graph, 'C');
+
+    // Every node has zero indegree and can be visited.
+    expect(service.hasCycle(graph)).toBe(false);
   });
 
   it('reports a cycle when directed edges form a loop', () => {
@@ -366,6 +396,19 @@ describe('GraphService', () => {
     expect(hasCycle).toBe(true);
   });
 
+  it('detects a cycle that has a downstream node', () => {
+    // Add a two-node cycle followed by a downstream task.
+    service.addNode(graph, 'A');
+    service.addNode(graph, 'B');
+    service.addNode(graph, 'C');
+    service.addEdge(graph, 'A', 'B');
+    service.addEdge(graph, 'B', 'A');
+    service.addEdge(graph, 'B', 'C');
+
+    // The cycle prevents Kahn's algorithm from visiting every graph node.
+    expect(service.hasCycle(graph)).toBe(true);
+  });
+
   it('reports a self-loop as a cycle', () => {
     // Add one node with a directed edge back to itself.
     service.addNode(graph, 'A');
@@ -375,6 +418,50 @@ describe('GraphService', () => {
     const hasCycle = service.hasCycle(graph);
 
     expect(hasCycle).toBe(true);
+  });
+
+  it('returns a topological ordering for a DAG without mutating the graph', () => {
+    // Build a diamond DAG to provide multiple valid topological orderings.
+    service.addNode(graph, 'A');
+    service.addNode(graph, 'B');
+    service.addNode(graph, 'C');
+    service.addNode(graph, 'D');
+    service.addEdge(graph, 'A', 'B');
+    service.addEdge(graph, 'A', 'C');
+    service.addEdge(graph, 'B', 'D');
+    service.addEdge(graph, 'C', 'D');
+    const originalGraph = service.getGraph(graph);
+
+    // Sort the graph and capture each task's position in the returned order.
+    const order = service.topologicalSort(graph);
+    const position = new Map(order.map((taskKey, index) => [taskKey, index]));
+
+    // Confirm each node appears exactly once and every edge is respected.
+    expect(order).toHaveLength(graph.adjacencyList.size);
+    expect(new Set(order).size).toBe(graph.adjacencyList.size);
+    for (const [taskKey, neighbors] of graph.adjacencyList) {
+      for (const neighbor of neighbors) {
+        expect(position.get(taskKey)).toBeLessThan(position.get(neighbor)!);
+      }
+    }
+
+    // Confirm sorting leaves the original nodes and edges unchanged.
+    expect(graph).toEqual(originalGraph);
+  });
+
+  it('throws a meaningful error when topological sorting a cyclic graph', () => {
+    // Create a directed cycle.
+    service.addNode(graph, 'A');
+    service.addNode(graph, 'B');
+    service.addNode(graph, 'C');
+    service.addEdge(graph, 'A', 'B');
+    service.addEdge(graph, 'B', 'C');
+    service.addEdge(graph, 'C', 'A');
+
+    // A cyclic graph has no valid topological ordering.
+    expect(() => service.topologicalSort(graph)).toThrow(
+      'Cannot compute a topological ordering: graph contains a cycle.',
+    );
   });
 
   it('rejects empty or whitespace-only task keys', () => {
