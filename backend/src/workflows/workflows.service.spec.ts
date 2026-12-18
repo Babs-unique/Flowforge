@@ -40,6 +40,9 @@ function createHarness(role: OrganizationRole = OrganizationRole.OWNER) {
       updateMany: vi.fn(),
       deleteMany: vi.fn(),
     },
+    outbox: {
+      create: vi.fn(),
+    },
     $queryRaw: vi
       .fn()
       .mockResolvedValue([
@@ -59,6 +62,9 @@ function createHarness(role: OrganizationRole = OrganizationRole.OWNER) {
     workflow: {
       findMany: vi.fn(),
       count: vi.fn(),
+      findFirst: vi.fn(),
+    },
+    workflowVersion: {
       findFirst: vi.fn(),
     },
     $transaction: vi.fn(
@@ -186,6 +192,46 @@ describe('WorkflowsService', () => {
     expect(result.latestVersion).toEqual({
       id: 'version-2',
       versionNumber: 2,
+    });
+  });
+
+  it('retrieves an exact workflow version with status and published timestamp', async () => {
+    const { prisma } = createHarness();
+    const publishedAt = new Date('2026-12-19T00:00:00.000Z');
+    prisma.organizationMember.findUnique.mockResolvedValue({
+      role: OrganizationRole.MEMBER,
+    });
+    prisma.workflowVersion.findFirst.mockResolvedValue({
+      id: 'version-1',
+      workflowId: 'workflow-id',
+      organizationId: 'org-id',
+      versionNumber: 1,
+      status: WorkflowVersionStatus.PUBLISHED,
+      createdAt: new Date('2026-12-18T00:00:00.000Z'),
+      publishedAt,
+    });
+    const service = new WorkflowsService(prisma as unknown as PrismaService);
+
+    const result = await service.getVersion(
+      'org-id',
+      'workflow-id',
+      'version-1',
+      'user-id',
+    );
+
+    expect(prisma.workflowVersion.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: 'version-1',
+          workflowId: 'workflow-id',
+          organizationId: 'org-id',
+        },
+      }),
+    );
+    expect(result).toMatchObject({
+      id: 'version-1',
+      status: WorkflowVersionStatus.PUBLISHED,
+      publishedAt,
     });
   });
 
@@ -576,6 +622,20 @@ describe('WorkflowsService', () => {
           publishedAt: expect.any(Date),
         },
       });
+      expect(transaction.outbox.create).toHaveBeenCalledWith({
+        data: {
+          eventType: 'workflow.version.published',
+          aggregateType: 'WorkflowVersion',
+          aggregateId: 'version-id',
+          payload: {
+            organizationId: 'org-id',
+            workflowId: 'workflow-id',
+            workflowVersionId: 'version-id',
+            status: WorkflowVersionStatus.PUBLISHED,
+            publishedAt: expect.any(String),
+          },
+        },
+      });
       expect(transaction.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
         transaction.taskDefinition.findMany.mock.invocationCallOrder[0],
       );
@@ -600,6 +660,21 @@ describe('WorkflowsService', () => {
       expect(rowLockHeld).toBe(false);
     });
 
+    it('accepts Unicode task names and descriptions by code point length', async () => {
+      const { transaction, service } = setupPublish();
+      transaction.taskDefinition.findMany.mockResolvedValue([
+        {
+          ...tasks[0],
+          name: '😀' + 'x',
+          description: '😀'.repeat(10_000),
+        },
+      ]);
+
+      await expect(
+        service.publish('org-id', 'workflow-id', 'version-id', 'user-id'),
+      ).resolves.toBeDefined();
+    });
+
     it('rejects a cycle without changing the version status', async () => {
       const { transaction, graph, service } = setupPublish();
       graph.hasCycle.mockReturnValue(true);
@@ -617,6 +692,8 @@ describe('WorkflowsService', () => {
       ['invalid task key', { taskKey: 'Bad Key' }],
       ['blank task name', { name: '' }],
       ['oversized task description', { description: 'x'.repeat(10_001) }],
+      ['oversized Unicode task name', { name: '😀'.repeat(256) }],
+      ['oversized Unicode task description', { description: '😀'.repeat(10_001) }],
       ['invalid handler key', { handlerKey: 'Text Summarize' }],
       ['null configuration', { configuration: null }],
       ['array configuration', { configuration: [] }],

@@ -141,6 +141,21 @@ export class WorkflowsService {
         );
       }
 
+      await transaction.outbox.create({
+        data: {
+          eventType: 'workflow.version.published',
+          aggregateType: 'WorkflowVersion',
+          aggregateId: versionId,
+          payload: {
+            organizationId,
+            workflowId,
+            workflowVersionId: versionId,
+            status: WorkflowVersionStatus.PUBLISHED,
+            publishedAt: publishedAt.toISOString(),
+          },
+        },
+      });
+
       return transaction.workflowVersion.findFirstOrThrow({
         where: { id: versionId, workflowId, organizationId },
         select: {
@@ -229,6 +244,31 @@ export class WorkflowsService {
 
     const { versions, ...metadata } = workflow;
     return { ...metadata, latestVersion: versions[0] ?? null };
+  }
+
+  async getVersion(
+    organizationId: string,
+    workflowId: string,
+    versionId: string,
+    userId: string,
+  ) {
+    await this.requireMembership(this.prisma, organizationId, userId);
+    const version = await this.prisma.workflowVersion.findFirst({
+      where: { id: versionId, workflowId, organizationId },
+      select: {
+        id: true,
+        workflowId: true,
+        organizationId: true,
+        versionNumber: true,
+        status: true,
+        createdAt: true,
+        publishedAt: true,
+      },
+    });
+    if (!version) {
+      throw new NotFoundException('Workflow version not found');
+    }
+    return version;
   }
 
   async update(
@@ -515,12 +555,16 @@ export class WorkflowsService {
         `${taskLabel} must have a valid lowercase kebab-case task key`,
       );
     }
-    if (task.name.trim().length < 2 || task.name.trim().length > 255) {
+    const nameLength = Array.from(task.name.trim()).length;
+    if (nameLength < 2 || nameLength > 255) {
       throw new UnprocessableEntityException(
         `${taskLabel} must have a name between 2 and 255 characters`,
       );
     }
-    if (task.description !== null && task.description.length > 10_000) {
+    if (
+      task.description !== null &&
+      Array.from(task.description).length > 10_000
+    ) {
       throw new UnprocessableEntityException(
         `${taskLabel} description must not exceed 10000 characters`,
       );
