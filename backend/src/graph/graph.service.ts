@@ -6,6 +6,13 @@ import type {
   TaskKey,
 } from './interfaces/graph.interface.js';
 
+export class GraphValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GraphValidationError';
+  }
+}
+
 @Injectable()
 export class GraphService {
    private getKahnOrder(graph: Graph): TaskKey[] {
@@ -51,13 +58,15 @@ export class GraphService {
 
   private validateTaskKey(taskKey: TaskKey): void {
     if (taskKey === null || taskKey === undefined) {
-      throw new Error('Task key cannot be null or undefined.');
+      throw new GraphValidationError('Task key cannot be null or undefined.');
     }
     if (typeof taskKey !== 'string') {
-      throw new Error('Task key must be a string.');
+      throw new GraphValidationError('Task key must be a string.');
     }
     if (taskKey.trim() === '') {
-      throw new Error('Task key cannot be empty or whitespace.');
+      throw new GraphValidationError(
+        'Task key cannot be empty or whitespace.',
+      );
     }
   }
 
@@ -70,25 +79,27 @@ export class GraphService {
 
     for (const taskDefinition of taskDefinitions) {
       if(taskDefinition.id === null || taskDefinition.id === undefined) {
-        throw new Error('Task definition ID cannot be null or undefined.');
+        throw new GraphValidationError(
+          'Task definition ID cannot be null or undefined.',
+        );
       }
       if (taskDefinition.taskKey === null || taskDefinition.taskKey === undefined) {
-        throw new Error(
+        throw new GraphValidationError(
           `Task definition with ID "${taskDefinition.id}" has a null or undefined task key.`,
         );
       }
       if (typeof taskDefinition.id !== 'string' || taskDefinition.id.trim() === '') {
-        throw new Error(
+        throw new GraphValidationError(
           `Task definition with ID "${taskDefinition.id}" has an invalid ID.`,
         );
       }
       if (typeof taskDefinition.taskKey !== 'string' || taskDefinition.taskKey.trim() === '') {
-        throw new Error(
+        throw new GraphValidationError(
           `Task definition with ID "${taskDefinition.id}" has an invalid task key.`,
         );
       }
       if (taskKeysById.has(taskDefinition.id)) {
-        throw new Error(
+        throw new GraphValidationError(
           `Duplicate task definition ID: "${taskDefinition.id}".`,
         );
       }
@@ -99,23 +110,27 @@ export class GraphService {
 
     for (const dependency of dependencies) {
       if (dependency.predecessorTaskId === null || dependency.predecessorTaskId === undefined) {
-        throw new Error('Dependency predecessor task ID cannot be null or undefined.');
+        throw new GraphValidationError(
+          'Dependency predecessor task ID cannot be null or undefined.',
+        );
       }
       if (dependency.dependentTaskId === null || dependency.dependentTaskId === undefined) {
-        throw new Error('Dependency dependent task ID cannot be null or undefined.');
+        throw new GraphValidationError(
+          'Dependency dependent task ID cannot be null or undefined.',
+        );
       }
       const predecessorTaskKey = taskKeysById.get(
         dependency.predecessorTaskId,
       );
       if (predecessorTaskKey === undefined) {
-        throw new Error(
+        throw new GraphValidationError(
           `Dependency references unknown predecessor task ID: "${dependency.predecessorTaskId}".`,
         );
       }
 
       const dependentTaskKey = taskKeysById.get(dependency.dependentTaskId);
       if (dependentTaskKey === undefined) {
-        throw new Error(
+        throw new GraphValidationError(
           `Dependency references unknown dependent task ID: "${dependency.dependentTaskId}".`,
         );
       }
@@ -130,7 +145,9 @@ export class GraphService {
     this.validateTaskKey(taskKey);
 
     if (graph.adjacencyList.has(taskKey)) {
-      throw new Error(`Duplicate node: Task "${taskKey}" already exists.`);
+      throw new GraphValidationError(
+        `Duplicate node: Task "${taskKey}" already exists.`,
+      );
     }
 
     graph.adjacencyList.set(taskKey, new Set<TaskKey>());
@@ -141,15 +158,15 @@ export class GraphService {
     this.validateTaskKey(to);
 
     if (!graph.adjacencyList.has(from)) {
-      throw new Error(`Source node "${from}" does not exist.`);
+      throw new GraphValidationError(`Source node "${from}" does not exist.`);
     }
     if (!graph.adjacencyList.has(to)) {
-      throw new Error(`Target node "${to}" does not exist.`);
+      throw new GraphValidationError(`Target node "${to}" does not exist.`);
     }
 
     const neighbors = graph.adjacencyList.get(from)!;
     if (neighbors.has(to)) {
-      throw new Error(
+      throw new GraphValidationError(
         `Duplicate edge: Connection from "${from}" to "${to}" already exists.`,
       );
     }

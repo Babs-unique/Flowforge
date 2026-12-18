@@ -3,13 +3,20 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import {
   OrganizationRole,
   Prisma,
   WorkflowVersionStatus,
 } from '../generated/prisma/client.js';
+import {
+  GraphService,
+  GraphValidationError,
+} from '../graph/graph.service.js';
+import type { Graph } from '../graph/interfaces/graph.interface.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { lockDraftWorkflowVersion } from './workflow-version-mutations.js';
 import type { CreateWorkflowDto } from './dto/create-workflow.dto.js';
 import type { ListWorkflowsDto } from './dto/list-workflows.dto.js';
 import type { UpdateWorkflowDto } from './dto/update-workflow.dto.js';
@@ -18,7 +25,10 @@ const EDIT_ROLES = [OrganizationRole.OWNER, OrganizationRole.ADMIN];
 
 @Injectable()
 export class WorkflowsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly graph: GraphService = new GraphService(),
+  ) {}
 
   async create(organizationId: string, userId: string, dto: CreateWorkflowDto) {
     return this.prisma.$transaction(async (transaction) => {
@@ -47,6 +57,117 @@ export class WorkflowsService {
       });
 
       return { ...workflow, initialVersion: version };
+    });
+  }
+
+  async publish(
+    organizationId: string,
+    workflowId: string,
+    versionId: string,
+    userId: string,
+  ) {
+    return this.prisma.$transaction(async (transaction) => {
+      await this.requireRole(transaction, organizationId, userId, EDIT_ROLES);
+      await lockDraftWorkflowVersion(
+        transaction,
+        organizationId,
+        workflowId,
+        versionId,
+      );
+
+      const taskDefinitions = await transaction.taskDefinition.findMany({
+        where: { workflowVersionId: versionId },
+        orderBy: { taskKey: 'asc' },
+        select: {
+          id: true,
+          taskKey: true,
+          name: true,
+          description: true,
+          handlerKey: true,
+          configuration: true,
+          timeoutSeconds: true,
+          maxAttempts: true,
+          retryInitialDelaySeconds: true,
+          retryMaxDelaySeconds: true,
+          retryBackoffMultiplier: true,
+        },
+      });
+      const dependencies = await transaction.taskDependency.findMany({
+        where: { workflowVersionId: versionId },
+        orderBy: [{ predecessorTaskId: 'asc' }, { dependentTaskId: 'asc' }],
+        select: {
+          predecessorTaskId: true,
+          dependentTaskId: true,
+        },
+      });
+
+      for (const task of taskDefinitions) {
+        this.validatePublishableTask(task);
+      }
+
+      let graph: Graph;
+      try {
+        graph = this.graph.buildGraph(taskDefinitions, dependencies);
+      } catch (error) {
+        if (!(error instanceof GraphValidationError)) {
+          throw error;
+        }
+        throw new UnprocessableEntityException(
+          'Workflow version contains invalid task dependencies',
+        );
+      }
+      if (this.graph.hasCycle(graph)) {
+        throw new UnprocessableEntityException(
+          'Workflow version dependencies contain a cycle.',
+        );
+      }
+
+      const publishedAt = new Date();
+      const update = await transaction.workflowVersion.updateMany({
+        where: {
+          id: versionId,
+          workflowId,
+          organizationId,
+          status: WorkflowVersionStatus.DRAFT,
+        },
+        data: {
+          status: WorkflowVersionStatus.PUBLISHED,
+          publishedAt,
+        },
+      });
+      if (update.count !== 1) {
+        throw new ConflictException(
+          'Workflow version is no longer a DRAFT version',
+        );
+      }
+
+      await transaction.outbox.create({
+        data: {
+          eventType: 'workflow.version.published',
+          aggregateType: 'WorkflowVersion',
+          aggregateId: versionId,
+          payload: {
+            organizationId,
+            workflowId,
+            workflowVersionId: versionId,
+            status: WorkflowVersionStatus.PUBLISHED,
+            publishedAt: publishedAt.toISOString(),
+          },
+        },
+      });
+
+      return transaction.workflowVersion.findFirstOrThrow({
+        where: { id: versionId, workflowId, organizationId },
+        select: {
+          id: true,
+          workflowId: true,
+          organizationId: true,
+          versionNumber: true,
+          status: true,
+          createdAt: true,
+          publishedAt: true,
+        },
+      });
     });
   }
 
@@ -123,6 +244,31 @@ export class WorkflowsService {
 
     const { versions, ...metadata } = workflow;
     return { ...metadata, latestVersion: versions[0] ?? null };
+  }
+
+  async getVersion(
+    organizationId: string,
+    workflowId: string,
+    versionId: string,
+    userId: string,
+  ) {
+    await this.requireMembership(this.prisma, organizationId, userId);
+    const version = await this.prisma.workflowVersion.findFirst({
+      where: { id: versionId, workflowId, organizationId },
+      select: {
+        id: true,
+        workflowId: true,
+        organizationId: true,
+        versionNumber: true,
+        status: true,
+        createdAt: true,
+        publishedAt: true,
+      },
+    });
+    if (!version) {
+      throw new NotFoundException('Workflow version not found');
+    }
+    return version;
   }
 
   async update(
@@ -386,6 +532,106 @@ export class WorkflowsService {
     if (!roles.includes(membership.role)) {
       throw new ForbiddenException(
         'You do not have permission to manage workflows',
+      );
+    }
+  }
+
+  private validatePublishableTask(task: {
+    taskKey: string;
+    name: string;
+    description: string | null;
+    handlerKey: string;
+    configuration: Prisma.JsonValue;
+    timeoutSeconds: number | null;
+    maxAttempts: number;
+    retryInitialDelaySeconds: number;
+    retryMaxDelaySeconds: number;
+    retryBackoffMultiplier: number;
+  }): void {
+    const taskLabel = `Task "${task.taskKey}"`;
+
+    if (!/^[a-z][a-z0-9-]{0,127}$/.test(task.taskKey)) {
+      throw new UnprocessableEntityException(
+        `${taskLabel} must have a valid lowercase kebab-case task key`,
+      );
+    }
+    const nameLength = Array.from(task.name.trim()).length;
+    if (nameLength < 2 || nameLength > 255) {
+      throw new UnprocessableEntityException(
+        `${taskLabel} must have a name between 2 and 255 characters`,
+      );
+    }
+    if (
+      task.description !== null &&
+      Array.from(task.description).length > 10_000
+    ) {
+      throw new UnprocessableEntityException(
+        `${taskLabel} description must not exceed 10000 characters`,
+      );
+    }
+    if (!/^[a-z][a-z0-9._-]{0,127}$/.test(task.handlerKey)) {
+      throw new UnprocessableEntityException(
+        `${taskLabel} must have a valid handler key`,
+      );
+    }
+    if (
+      task.configuration === null ||
+      typeof task.configuration !== 'object' ||
+      Array.isArray(task.configuration)
+    ) {
+      throw new UnprocessableEntityException(
+        `${taskLabel} configuration must be a JSON object`,
+      );
+    }
+
+    const maxDelaySeconds = 604_800;
+    if (
+      task.timeoutSeconds !== null &&
+      (!Number.isInteger(task.timeoutSeconds) ||
+        task.timeoutSeconds < 1 ||
+        task.timeoutSeconds > maxDelaySeconds)
+    ) {
+      throw new UnprocessableEntityException(
+        `${taskLabel} timeout must be between 1 and ${maxDelaySeconds} seconds`,
+      );
+    }
+    if (
+      !Number.isInteger(task.maxAttempts) ||
+      task.maxAttempts < 1 ||
+      task.maxAttempts > 100
+    ) {
+      throw new UnprocessableEntityException(
+        `${taskLabel} maxAttempts must be between 1 and 100`,
+      );
+    }
+    if (
+      !Number.isInteger(task.retryInitialDelaySeconds) ||
+      task.retryInitialDelaySeconds < 0 ||
+      task.retryInitialDelaySeconds > maxDelaySeconds
+    ) {
+      throw new UnprocessableEntityException(
+        `${taskLabel} retryInitialDelaySeconds is out of range`,
+      );
+    }
+    if (
+      !Number.isInteger(task.retryMaxDelaySeconds) ||
+      task.retryMaxDelaySeconds < 0 ||
+      task.retryMaxDelaySeconds > maxDelaySeconds ||
+      task.retryMaxDelaySeconds < task.retryInitialDelaySeconds
+    ) {
+      throw new UnprocessableEntityException(
+        `${taskLabel} retryMaxDelaySeconds is invalid`,
+      );
+    }
+    if (
+      !Number.isFinite(task.retryBackoffMultiplier) ||
+      task.retryBackoffMultiplier < 1 ||
+      task.retryBackoffMultiplier > 10 ||
+      Number(task.retryBackoffMultiplier.toFixed(2)) !==
+        task.retryBackoffMultiplier
+    ) {
+      throw new UnprocessableEntityException(
+        `${taskLabel} retryBackoffMultiplier must be between 1 and 10 with at most 2 decimal places`,
       );
     }
   }

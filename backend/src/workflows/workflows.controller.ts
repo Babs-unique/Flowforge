@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -49,6 +50,23 @@ export class WorkflowsController {
     return this.workflows.createVersion(organizationId, workflowId, user.id);
   }
 
+  @Post(':workflowId/versions/:versionId/publish')
+  @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  publish(
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
+    @Param('workflowId', ParseUUIDPipe) workflowId: string,
+    @Param('versionId', ParseUUIDPipe) versionId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.workflows.publish(
+      organizationId,
+      workflowId,
+      versionId,
+      user.id,
+    );
+  }
+
   @Get()
   list(
     @Param('organizationId') organizationId: string,
@@ -65,6 +83,21 @@ export class WorkflowsController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.workflows.get(organizationId, workflowId, user.id);
+  }
+
+  @Get(':workflowId/versions/:versionId')
+  getVersion(
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
+    @Param('workflowId', ParseUUIDPipe) workflowId: string,
+    @Param('versionId', ParseUUIDPipe) versionId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.workflows.getVersion(
+      organizationId,
+      workflowId,
+      versionId,
+      user.id,
+    );
   }
 
   @Patch(':workflowId')
