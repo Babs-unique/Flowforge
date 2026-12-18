@@ -54,10 +54,10 @@ $ npx prisma migrate dev
 ```
 
 Do not use `prisma migrate reset` on a database with data. Published workflow
-versions must be treated as immutable by application code, and dependency
-cycle detection belongs in the Graph Module. Task and dependency mutations
-lock the scoped `WorkflowVersion` row before checking its status; a future
-publisher must acquire this same row lock before changing version status.
+versions must be treated as immutable by application code. The Graph Module
+performs dependency-cycle detection during publication. Task and dependency
+mutations and version publishing lock the scoped `WorkflowVersion` row before
+checking its status.
 Write each domain change and its `Outbox` row in one
 database transaction. Outbox delivery is at-least-once, so consumers should
 deduplicate by outbox ID; arbitrary external side effects are not exactly-once.
@@ -133,6 +133,14 @@ history and can be used as the source for a new draft. A workflow with no
 versions starts at version 1. Version creation is serialized per workflow;
 archived workflows cannot receive new versions.
 
+OWNER and ADMIN can publish a DRAFT version with
+`POST /organizations/:organizationId/workflows/:workflowId/versions/:versionId/publish`.
+Publishing checks the exact organization/workflow/version scope, requires each
+task to have a nonblank key, name, and handler key plus object configuration,
+and rejects dependency cycles. PUBLISHED and ARCHIVED versions cannot be
+published. The version row is locked throughout validation and the status
+change; successful publishing sets `publishedAt` and does not modify tasks.
+
 ## Task definitions
 
 Task definitions are scoped to a workflow version and its organization.
@@ -148,8 +156,9 @@ by dependencies or task executions.
 - `PATCH /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks/:taskId`
 - `DELETE /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks/:taskId`
 
-`handlerKey` is an identifier only. Handler registration, dependency graph
-validation, and workflow execution are not implemented.
+`handlerKey` is an identifier only; handler registration and workflow execution
+are not implemented. Dependency graph validation runs when a version is
+published.
 
 OWNER and ADMIN can also create, update, and delete task dependencies in a
 DRAFT version. Both referenced tasks must belong to that version; duplicate
