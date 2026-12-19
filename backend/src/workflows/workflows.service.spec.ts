@@ -11,6 +11,7 @@ import {
 } from '../generated/prisma/client.js';
 import { GraphService } from '../graph/graph.service.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
+import { TasksService } from '../tasks/tasks.service.js';
 import { WorkflowsService } from './workflows.service.js';
 
 function createHarness(role: OrganizationRole = OrganizationRole.OWNER) {
@@ -43,15 +44,13 @@ function createHarness(role: OrganizationRole = OrganizationRole.OWNER) {
     outbox: {
       create: vi.fn(),
     },
-    $queryRaw: vi
-      .fn()
-      .mockResolvedValue([
-        {
-          id: 'workflow-id',
-          status: WorkflowVersionStatus.DRAFT,
-          archivedAt: null,
-        },
-      ]),
+    $queryRaw: vi.fn().mockResolvedValue([
+      {
+        id: 'workflow-id',
+        status: WorkflowVersionStatus.DRAFT,
+        archivedAt: null,
+      },
+    ]),
   };
   transaction.organizationMember.findUnique.mockResolvedValue({ role });
 
@@ -265,6 +264,7 @@ describe('WorkflowsService', () => {
       data: { name: 'Renamed', description: 'Updated' },
     });
     expect(transaction.workflowVersion.create).not.toHaveBeenCalled();
+    expect(transaction.workflowVersion.updateMany).not.toHaveBeenCalled();
   });
 
   it('archives instead of deleting a workflow', async () => {
@@ -288,6 +288,7 @@ describe('WorkflowsService', () => {
         data: { archivedAt: expect.any(Date) },
       }),
     );
+    expect(transaction.workflowVersion.updateMany).not.toHaveBeenCalled();
     expect(transaction.workflowVersion.create).not.toHaveBeenCalled();
     expect(result.archivedAt).toBeInstanceOf(Date);
   });
@@ -685,7 +686,9 @@ describe('WorkflowsService', () => {
 
       expect(graph.buildGraph).toHaveBeenCalledOnce();
       expect(transaction.workflowVersion.updateMany).not.toHaveBeenCalled();
-      expect(transaction.workflowVersion.findFirstOrThrow).not.toHaveBeenCalled();
+      expect(
+        transaction.workflowVersion.findFirstOrThrow,
+      ).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -693,7 +696,10 @@ describe('WorkflowsService', () => {
       ['blank task name', { name: '' }],
       ['oversized task description', { description: 'x'.repeat(10_001) }],
       ['oversized Unicode task name', { name: '😀'.repeat(256) }],
-      ['oversized Unicode task description', { description: '😀'.repeat(10_001) }],
+      [
+        'oversized Unicode task description',
+        { description: '😀'.repeat(10_001) },
+      ],
       ['invalid handler key', { handlerKey: 'Text Summarize' }],
       ['null configuration', { configuration: null }],
       ['array configuration', { configuration: [] }],
@@ -731,21 +737,21 @@ describe('WorkflowsService', () => {
       expect(transaction.workflowVersion.updateMany).not.toHaveBeenCalled();
     });
 
-    it.each([
-      WorkflowVersionStatus.PUBLISHED,
-      WorkflowVersionStatus.ARCHIVED,
-    ])('rejects a version already in %s status', async (status) => {
-      const { transaction, graph, service } = setupPublish();
-      transaction.$queryRaw.mockResolvedValue([{ status, archivedAt: null }]);
+    it.each([WorkflowVersionStatus.PUBLISHED, WorkflowVersionStatus.ARCHIVED])(
+      'rejects a version already in %s status',
+      async (status) => {
+        const { transaction, graph, service } = setupPublish();
+        transaction.$queryRaw.mockResolvedValue([{ status, archivedAt: null }]);
 
-      await expect(
-        service.publish('org-id', 'workflow-id', 'version-id', 'user-id'),
-      ).rejects.toBeInstanceOf(ConflictException);
+        await expect(
+          service.publish('org-id', 'workflow-id', 'version-id', 'user-id'),
+        ).rejects.toBeInstanceOf(ConflictException);
 
-      expect(transaction.taskDefinition.findMany).not.toHaveBeenCalled();
-      expect(graph.buildGraph).not.toHaveBeenCalled();
-      expect(transaction.workflowVersion.updateMany).not.toHaveBeenCalled();
-    });
+        expect(transaction.taskDefinition.findMany).not.toHaveBeenCalled();
+        expect(graph.buildGraph).not.toHaveBeenCalled();
+        expect(transaction.workflowVersion.updateMany).not.toHaveBeenCalled();
+      },
+    );
 
     it('serializes simultaneous publishing and rejects the second request', async () => {
       const { prisma, transaction, graph, service } = setupPublish();
@@ -779,10 +785,12 @@ describe('WorkflowsService', () => {
         service.publish('org-id', 'workflow-id', 'version-id', 'user-b'),
       ]);
 
-      expect(outcomes.filter(({ status: result }) => result === 'fulfilled'))
-        .toHaveLength(1);
-      expect(outcomes.filter(({ status: result }) => result === 'rejected'))
-        .toHaveLength(1);
+      expect(
+        outcomes.filter(({ status: result }) => result === 'fulfilled'),
+      ).toHaveLength(1);
+      expect(
+        outcomes.filter(({ status: result }) => result === 'rejected'),
+      ).toHaveLength(1);
       expect(
         outcomes.find(({ status: result }) => result === 'rejected'),
       ).toMatchObject({
@@ -790,6 +798,114 @@ describe('WorkflowsService', () => {
       });
       expect(graph.buildGraph).toHaveBeenCalledOnce();
       expect(transaction.workflowVersion.updateMany).toHaveBeenCalledOnce();
+    });
+
+    it('serializes a draft edit behind publishing and rejects the edit after publish commits', async () => {
+      const { prisma, transaction, service: workflows } = setupPublish();
+      let status = WorkflowVersionStatus.DRAFT;
+      let lockTail = Promise.resolve();
+      let releasePublishLock: (() => void) | undefined;
+      let releaseTaskLock: (() => void) | undefined;
+      let publishLockAcquired!: () => void;
+      let taskLockRequested!: () => void;
+      let allowPublish!: () => void;
+      const publishLockAcquiredPromise = new Promise<void>((resolve) => {
+        publishLockAcquired = resolve;
+      });
+      const taskLockRequestedPromise = new Promise<void>((resolve) => {
+        taskLockRequested = resolve;
+      });
+      const publishGate = new Promise<void>((resolve) => {
+        allowPublish = resolve;
+      });
+      const lockQuery = (
+        setRelease: (release: () => void) => void,
+        onRequested?: () => void,
+        onAcquired?: () => void,
+      ) =>
+        vi.fn(async () => {
+          const previousLock = lockTail;
+          let release!: () => void;
+          lockTail = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          setRelease(release);
+          onRequested?.();
+          await previousLock;
+          onAcquired?.();
+          return [{ status, archivedAt: null }] as never;
+        });
+
+      transaction.$queryRaw = lockQuery(
+        (release) => {
+          releasePublishLock = release;
+        },
+        undefined,
+        publishLockAcquired,
+      );
+      transaction.workflowVersion.updateMany.mockImplementation(async () => {
+        await publishGate;
+        status = WorkflowVersionStatus.PUBLISHED;
+        return { count: 1 };
+      });
+      prisma.$transaction.mockImplementation(async (callback) => {
+        try {
+          return await callback(transaction);
+        } finally {
+          releasePublishLock?.();
+        }
+      });
+
+      const taskTransaction = {
+        organizationMember: {
+          findUnique: vi
+            .fn()
+            .mockResolvedValue({ role: OrganizationRole.OWNER }),
+        },
+        $queryRaw: lockQuery((release) => {
+          releaseTaskLock = release;
+        }, taskLockRequested),
+        taskDefinition: { create: vi.fn() },
+      };
+      const taskPrisma = {
+        $transaction: vi.fn(async (callback) => {
+          try {
+            return await callback(taskTransaction);
+          } finally {
+            releaseTaskLock?.();
+          }
+        }),
+      };
+      const tasks = new TasksService(taskPrisma as unknown as PrismaService);
+
+      const publishRequest = workflows.publish(
+        'org-id',
+        'workflow-id',
+        'version-id',
+        'user-id',
+      );
+      await publishLockAcquiredPromise;
+
+      const editRequest = tasks.create(
+        'org-id',
+        'workflow-id',
+        'version-id',
+        'user-id',
+        {
+          taskKey: 'late-task',
+          name: 'Late task',
+          handlerKey: 'task.late',
+          configuration: {},
+        },
+      );
+      await taskLockRequestedPromise;
+      expect(taskTransaction.taskDefinition.create).not.toHaveBeenCalled();
+
+      allowPublish();
+      await publishRequest;
+      await expect(editRequest).rejects.toBeInstanceOf(ConflictException);
+      expect(taskTransaction.taskDefinition.create).not.toHaveBeenCalled();
+      expect(status).toBe(WorkflowVersionStatus.PUBLISHED);
     });
   });
 

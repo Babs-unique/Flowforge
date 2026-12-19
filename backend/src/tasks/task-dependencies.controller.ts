@@ -31,7 +31,7 @@ export class TaskDependenciesController {
   @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
   @HttpCode(HttpStatus.CREATED)
   create(
-    @Param('organizationId') organizationId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
     @Param('workflowId', ParseUUIDPipe) workflowId: string,
     @Param('versionId', ParseUUIDPipe) versionId: string,
     @CurrentUser() user: AuthenticatedUser,
@@ -49,7 +49,7 @@ export class TaskDependenciesController {
   @Patch(':dependencyId')
   @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
   update(
-    @Param('organizationId') organizationId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
     @Param('workflowId', ParseUUIDPipe) workflowId: string,
     @Param('versionId', ParseUUIDPipe) versionId: string,
     @Param('dependencyId', ParseUUIDPipe) dependencyId: string,
@@ -70,7 +70,7 @@ export class TaskDependenciesController {
   @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
   @HttpCode(HttpStatus.NO_CONTENT)
   delete(
-    @Param('organizationId') organizationId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
     @Param('workflowId', ParseUUIDPipe) workflowId: string,
     @Param('versionId', ParseUUIDPipe) versionId: string,
     @Param('dependencyId', ParseUUIDPipe) dependencyId: string,

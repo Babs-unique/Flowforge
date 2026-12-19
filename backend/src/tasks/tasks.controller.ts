@@ -8,6 +8,7 @@ import {
   Param,
   Patch,
   Post,
+  ParseUUIDPipe,
   Query,
   UseGuards,
 } from '@nestjs/common';
@@ -33,9 +34,9 @@ export class TasksController {
   @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
   @HttpCode(HttpStatus.CREATED)
   create(
-    @Param('organizationId') organizationId: string,
-    @Param('workflowId') workflowId: string,
-    @Param('versionId') versionId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
+    @Param('workflowId', ParseUUIDPipe) workflowId: string,
+    @Param('versionId', ParseUUIDPipe) versionId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: CreateTaskDto,
   ) {
@@ -50,9 +51,9 @@ export class TasksController {
 
   @Get()
   list(
-    @Param('organizationId') organizationId: string,
-    @Param('workflowId') workflowId: string,
-    @Param('versionId') versionId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
+    @Param('workflowId', ParseUUIDPipe) workflowId: string,
+    @Param('versionId', ParseUUIDPipe) versionId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: ListTasksDto,
   ) {
@@ -67,10 +68,10 @@ export class TasksController {
 
   @Get(':taskId')
   get(
-    @Param('organizationId') organizationId: string,
-    @Param('workflowId') workflowId: string,
-    @Param('versionId') versionId: string,
-    @Param('taskId') taskId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
+    @Param('workflowId', ParseUUIDPipe) workflowId: string,
+    @Param('versionId', ParseUUIDPipe) versionId: string,
+    @Param('taskId', ParseUUIDPipe) taskId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.tasks.get(
@@ -85,10 +86,10 @@ export class TasksController {
   @Patch(':taskId')
   @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
   update(
-    @Param('organizationId') organizationId: string,
-    @Param('workflowId') workflowId: string,
-    @Param('versionId') versionId: string,
-    @Param('taskId') taskId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
+    @Param('workflowId', ParseUUIDPipe) workflowId: string,
+    @Param('versionId', ParseUUIDPipe) versionId: string,
+    @Param('taskId', ParseUUIDPipe) taskId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: UpdateTaskDto,
   ) {
@@ -106,10 +107,10 @@ export class TasksController {
   @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
   @HttpCode(HttpStatus.NO_CONTENT)
   remove(
-    @Param('organizationId') organizationId: string,
-    @Param('workflowId') workflowId: string,
-    @Param('versionId') versionId: string,
-    @Param('taskId') taskId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
+    @Param('workflowId', ParseUUIDPipe) workflowId: string,
+    @Param('versionId', ParseUUIDPipe) versionId: string,
+    @Param('taskId', ParseUUIDPipe) taskId: string,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<void> {
     return this.tasks.delete(
