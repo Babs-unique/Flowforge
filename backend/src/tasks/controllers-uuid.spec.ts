@@ -3,6 +3,7 @@ import 'reflect-metadata';
 import { TaskDependenciesController } from './task-dependencies.controller.js';
 import { TasksController } from './tasks.controller.js';
 import { WorkflowsController } from '../workflows/workflows.controller.js';
+import { ExecutionsController } from '../executions/executions.controller.js';
 
 const controllerMethods = [
   [TasksController, 'create'],
@@ -16,6 +17,7 @@ const controllerMethods = [
   [WorkflowsController, 'createVersion'],
   [WorkflowsController, 'publish'],
   [WorkflowsController, 'getVersion'],
+  [ExecutionsController, 'create'],
 ] as const;
 
 describe('UUID route parameter validation', () => {

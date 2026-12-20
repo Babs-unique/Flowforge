@@ -121,8 +121,7 @@ updates do not modify version contents.
 - `DELETE /organizations/:organizationId/workflows/:workflowId` (archives)
 
 Archived workflows are omitted from listings and cannot be updated through
-these routes. Workflow execution is not implemented yet; the future execution
-creation path must also reject archived workflows.
+these routes. Archived workflows cannot start new executions.
 
 OWNER and ADMIN can create a new DRAFT version with
 `POST /organizations/:organizationId/workflows/:workflowId/versions`. The
@@ -141,6 +140,15 @@ and rejects dependency cycles. PUBLISHED and ARCHIVED versions cannot be
 published. The version row is locked throughout validation and the status
 change; successful publishing sets `publishedAt` and does not modify tasks.
 
+Any organization member can start a workflow execution with
+`POST /organizations/:organizationId/workflows/:workflowId/executions`. The
+server chooses the highest-numbered PUBLISHED version; clients cannot select a
+version ID. The workflow row is locked while the version is selected and the
+execution is created, serializing this operation with publishing, draft
+creation, and workflow archiving. The workflow execution and its initial
+BLOCKED task executions are created transactionally and pinned to the same
+version. An Outbox event is recorded in that transaction for future processing.
+
 ## Task definitions
 
 Task definitions are scoped to a workflow version and its organization.
@@ -156,9 +164,8 @@ by dependencies or task executions.
 - `PATCH /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks/:taskId`
 - `DELETE /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks/:taskId`
 
-`handlerKey` is an identifier only; handler registration and workflow execution
-are not implemented. Dependency graph validation runs when a version is
-published.
+`handlerKey` is an identifier only; handler registration and DAG scheduling are
+not implemented. Dependency graph validation runs when a version is published.
 
 OWNER and ADMIN can also create, update, and delete task dependencies in a
 DRAFT version. Both referenced tasks must belong to that version; duplicate
