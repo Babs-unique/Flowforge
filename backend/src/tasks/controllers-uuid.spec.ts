@@ -4,6 +4,7 @@ import { TaskDependenciesController } from './task-dependencies.controller.js';
 import { TasksController } from './tasks.controller.js';
 import { WorkflowsController } from '../workflows/workflows.controller.js';
 import { ExecutionsController } from '../executions/executions.controller.js';
+import { OrganizationsController } from '../organizations/organizations.controller.js';
 
 const controllerMethods = [
   [TasksController, 'create'],
@@ -18,6 +19,12 @@ const controllerMethods = [
   [WorkflowsController, 'publish'],
   [WorkflowsController, 'getVersion'],
   [ExecutionsController, 'create'],
+  [OrganizationsController, 'get'],
+  [OrganizationsController, 'update'],
+  [OrganizationsController, 'listMembers'],
+  [OrganizationsController, 'changeRole'],
+  [OrganizationsController, 'leave'],
+  [OrganizationsController, 'removeMember'],
 ] as const;
 
 describe('UUID route parameter validation', () => {
