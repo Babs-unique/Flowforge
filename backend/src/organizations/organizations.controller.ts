@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   UseGuards,
@@ -43,7 +44,7 @@ export class OrganizationsController {
   @Get(':organizationId')
   @UseGuards(OrganizationMembershipGuard)
   get(
-    @Param('organizationId') organizationId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.organizations.get(organizationId, user.id);
@@ -53,7 +54,7 @@ export class OrganizationsController {
   @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
   @UseGuards(OrganizationMembershipGuard)
   update(
-    @Param('organizationId') organizationId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: UpdateOrganizationDto,
   ) {
@@ -63,7 +64,7 @@ export class OrganizationsController {
   @Get(':organizationId/members')
   @UseGuards(OrganizationMembershipGuard)
   listMembers(
-    @Param('organizationId') organizationId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.organizations.listMembers(organizationId, user.id);
@@ -73,8 +74,8 @@ export class OrganizationsController {
   @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
   @UseGuards(OrganizationMembershipGuard)
   changeRole(
-    @Param('organizationId') organizationId: string,
-    @Param('memberId') memberId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
+    @Param('memberId', ParseUUIDPipe) memberId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: ChangeMemberRoleDto,
   ) {
@@ -90,7 +91,7 @@ export class OrganizationsController {
   @UseGuards(OrganizationMembershipGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   leave(
-    @Param('organizationId') organizationId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<void> {
     return this.organizations.leave(organizationId, user.id);
@@ -101,8 +102,8 @@ export class OrganizationsController {
   @UseGuards(OrganizationMembershipGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   removeMember(
-    @Param('organizationId') organizationId: string,
-    @Param('memberId') memberId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
+    @Param('memberId', ParseUUIDPipe) memberId: string,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<void> {
     return this.organizations.removeMember(organizationId, memberId, user.id);

@@ -1,35 +1,27 @@
-import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
-import { PrismaService } from './../src/prisma/prisma.service.js';
+import { createE2eContext } from './e2e/helpers.js';
 
 describe('AppController (e2e)', () => {
   let app: INestApplication<App>;
 
   beforeEach(async () => {
-    process.env.JWT_ACCESS_SECRET ??=
-      'e2e-access-secret-that-is-at-least-32-bytes';
-    process.env.JWT_REFRESH_SECRET ??=
-      'e2e-refresh-secret-that-is-at-least-32-bytes';
-    const { AppModule } = await import('../src/app.module.js');
-
-    const moduleFixture: TestingModule = await Test.createTestingModule({
-      imports: [AppModule],
-    })
-      .overrideProvider(PrismaService)
-      .useValue({})
-      .compile();
-
-    app = moduleFixture.createNestApplication();
-    await app.init();
+    const context = await createE2eContext();
+    app = context.app;
   });
 
   it('/ (GET)', () => {
     return request(app.getHttpServer())
       .get('/')
       .expect(200)
-      .expect('Welcome to flowforge API!');
+      .expect(({ body }) => {
+        expect(body).toEqual({
+          statusCode: 200,
+          success: true,
+          data: 'Welcome to flowforge API!',
+        });
+      });
   });
 
   it('limits requests globally per client IP', async () => {

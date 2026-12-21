@@ -32,7 +32,7 @@ export class WorkflowsController {
   @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
   @HttpCode(HttpStatus.CREATED)
   create(
-    @Param('organizationId') organizationId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: CreateWorkflowDto,
   ) {
@@ -43,8 +43,8 @@ export class WorkflowsController {
   @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
   @HttpCode(HttpStatus.CREATED)
   createVersion(
-    @Param('organizationId') organizationId: string,
-    @Param('workflowId') workflowId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
+    @Param('workflowId', ParseUUIDPipe) workflowId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.workflows.createVersion(organizationId, workflowId, user.id);
@@ -69,7 +69,7 @@ export class WorkflowsController {
 
   @Get()
   list(
-    @Param('organizationId') organizationId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: ListWorkflowsDto,
   ) {
@@ -78,8 +78,8 @@ export class WorkflowsController {
 
   @Get(':workflowId')
   get(
-    @Param('organizationId') organizationId: string,
-    @Param('workflowId') workflowId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
+    @Param('workflowId', ParseUUIDPipe) workflowId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.workflows.get(organizationId, workflowId, user.id);
@@ -103,8 +103,8 @@ export class WorkflowsController {
   @Patch(':workflowId')
   @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
   update(
-    @Param('organizationId') organizationId: string,
-    @Param('workflowId') workflowId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
+    @Param('workflowId', ParseUUIDPipe) workflowId: string,
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: UpdateWorkflowDto,
   ) {
@@ -115,8 +115,8 @@ export class WorkflowsController {
   @OrganizationRoles(OrganizationRole.OWNER, OrganizationRole.ADMIN)
   @HttpCode(HttpStatus.OK)
   archive(
-    @Param('organizationId') organizationId: string,
-    @Param('workflowId') workflowId: string,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
+    @Param('workflowId', ParseUUIDPipe) workflowId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.workflows.archive(organizationId, workflowId, user.id);
