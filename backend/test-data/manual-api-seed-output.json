@@ -1,0 +1,228 @@
+{
+  "password": "FlowForge123!",
+  "users": {
+    "ownerA": {
+      "id": "17bb043b-454c-493e-ae05-953259cc2a46",
+      "email": "owner-a@example.test"
+    },
+    "memberA": {
+      "id": "f41d4d19-0236-41b7-9423-c6d94a80bd7f",
+      "email": "member-a@example.test"
+    },
+    "ownerB": {
+      "id": "193846fd-dd25-4cc8-b38d-ca0d93a886a2",
+      "email": "owner-b@example.test"
+    }
+  },
+  "organizations": {
+    "acmeOperations": {
+      "id": "590fcdd7-6e9a-4f7c-94ca-0764d1ed14bb",
+      "slug": "acme-operations"
+    },
+    "globexServices": {
+      "id": "cb5c02df-a73d-409a-ba48-4272f2d3cebd",
+      "slug": "globex-services"
+    }
+  },
+  "workflows": {
+    "orderProcessing": {
+      "workflowId": "0ffaf9ae-ea3c-49cf-9cfa-770b4051d7b2",
+      "archivedAt": null,
+      "versions": {
+        "v1": {
+          "id": "74e4f07c-0df7-4fb1-afcc-8b85568f4e22",
+          "versionNumber": 1,
+          "status": "PUBLISHED"
+        },
+        "v2": {
+          "id": "37686931-731e-4283-b10f-8a6bb08fb92c",
+          "versionNumber": 2,
+          "status": "DRAFT"
+        },
+        "v3": {
+          "id": "1f596151-5b02-4767-b0b4-0b8a31d9bf53",
+          "versionNumber": 3,
+          "status": "PUBLISHED"
+        },
+        "v4": {
+          "id": "575b0a30-ef51-42e0-aee2-e146c12e95f6",
+          "versionNumber": 4,
+          "status": "ARCHIVED"
+        }
+      },
+      "tasks": {
+        "v1": [
+          {
+            "id": "90343570-a7c0-4b5c-92aa-068a7970c3e4",
+            "taskKey": "check-inventory"
+          },
+          {
+            "id": "a6183255-adca-45e1-b8e4-5872aee7c6a6",
+            "taskKey": "process-payment"
+          },
+          {
+            "id": "e7b1c8a7-13af-422e-8e33-a1753d50a21f",
+            "taskKey": "send-invoice"
+          },
+          {
+            "id": "f316ec61-7f50-4c95-a89a-52cdd647329c",
+            "taskKey": "validate-order"
+          }
+        ],
+        "v2": [
+          {
+            "id": "24ab4c0b-1bb1-4bd2-ab4f-dc6a3f727705",
+            "taskKey": "check-inventory"
+          },
+          {
+            "id": "2fa361b9-d73b-4950-9ca6-300ddaa41e01",
+            "taskKey": "process-payment"
+          },
+          {
+            "id": "3fc7a067-df04-4fb9-bb84-fee04ecab1f0",
+            "taskKey": "send-invoice"
+          },
+          {
+            "id": "f6ba44e4-6a18-42a3-adc2-1e0002d86cbe",
+            "taskKey": "validate-order"
+          }
+        ],
+        "v3": [
+          {
+            "id": "25b46090-2da6-43cf-9ca7-c077b5f8070b",
+            "taskKey": "check-inventory"
+          },
+          {
+            "id": "84689b8e-9825-403d-91c4-448eeddc3007",
+            "taskKey": "process-payment"
+          },
+          {
+            "id": "76cec19c-fe5b-4a8d-b582-797d14c943f7",
+            "taskKey": "send-invoice"
+          },
+          {
+            "id": "ac6ca30a-0da4-457d-bc4a-30ddb60e100f",
+            "taskKey": "validate-order"
+          }
+        ]
+      }
+    },
+    "inventorySynchronization": {
+      "workflowId": "4a0c3d75-9bf8-4343-8c69-8558911b9c5f",
+      "archivedAt": null,
+      "versions": {
+        "v1": {
+          "id": "454c2b13-ee28-44f1-9eab-ff194d19e803",
+          "versionNumber": 1,
+          "status": "PUBLISHED"
+        }
+      },
+      "tasks": {
+        "v1": [
+          {
+            "id": "cdbcc825-57d7-49c1-887f-f897cdf99db0",
+            "taskKey": "fetch-erp"
+          },
+          {
+            "id": "7f8f67e5-e770-4e15-ac72-dc65e3846d70",
+            "taskKey": "fetch-wms"
+          },
+          {
+            "id": "ab865916-b75c-4070-bdeb-e2773aeaca5c",
+            "taskKey": "merge-inventory"
+          }
+        ]
+      }
+    },
+    "cyclicPublishingRejection": {
+      "workflowId": "b128c229-d14c-4fee-bfaa-3fe0b144af92",
+      "archivedAt": null,
+      "versions": {
+        "v1": {
+          "id": "00e2d11c-2dbf-4060-a068-cbd4e9e12f7b",
+          "versionNumber": 1,
+          "status": "DRAFT"
+        }
+      },
+      "tasks": {
+        "v1": [
+          {
+            "id": "cf020a37-038b-47b9-b005-2c6d48966012",
+            "taskKey": "cycle-a"
+          },
+          {
+            "id": "15538ff9-a461-4883-a369-0ebedeb4cd37",
+            "taskKey": "cycle-b"
+          }
+        ]
+      }
+    },
+    "legacyBilling": {
+      "workflowId": "9df6d3ca-0df3-449e-8802-9675fca68c75",
+      "archivedAt": "2026-04-01T08:00:00.000Z",
+      "versions": {
+        "v1": {
+          "id": "a6df4761-4929-4727-a2fe-41bf19dc3523",
+          "versionNumber": 1,
+          "status": "PUBLISHED"
+        },
+        "v2": {
+          "id": "3cc3f990-1187-46fc-9c88-90b92f7c9f49",
+          "versionNumber": 2,
+          "status": "ARCHIVED"
+        }
+      },
+      "tasks": {
+        "v1": [
+          {
+            "id": "93f8f2bc-c5cb-40cc-b5f8-0e8f8bd80f9a",
+            "taskKey": "check-inventory"
+          },
+          {
+            "id": "5f9a679a-e58d-47f6-93d2-1761e3db8b30",
+            "taskKey": "process-payment"
+          },
+          {
+            "id": "37b09c8a-92c8-46e2-aee3-5b14baf84868",
+            "taskKey": "send-invoice"
+          },
+          {
+            "id": "bafd7158-40b7-4945-87d5-170e9a9097c7",
+            "taskKey": "validate-order"
+          }
+        ]
+      }
+    },
+    "globexIncidentResponse": {
+      "workflowId": "2c9b631b-5bbc-4653-8c76-926fa7aa147a",
+      "archivedAt": null,
+      "versions": {
+        "v1": {
+          "id": "82d119ee-ceb9-4d30-9662-ccf91ec09536",
+          "versionNumber": 1,
+          "status": "PUBLISHED"
+        }
+      },
+      "tasks": {
+        "v1": [
+          {
+            "id": "5bf50263-10a3-42c9-b853-94eafac58051",
+            "taskKey": "check-inventory"
+          },
+          {
+            "id": "4af4e4d7-9599-450e-9f53-bc243fa3aeca",
+            "taskKey": "process-payment"
+          },
+          {
+            "id": "fb248183-28df-4601-8b57-a7427851ad80",
+            "taskKey": "send-invoice"
+          },
+          {
+            "id": "75878ff4-c703-4184-82c3-9e3a7ceb1ba9",
+            "taskKey": "validate-order"
+          }
+        ]
+      }
+    }
+  }
+}

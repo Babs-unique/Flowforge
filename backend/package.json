@@ -25,7 +25,8 @@
     "prisma:studio": "npx prisma studio",
     "prisma:format": "npx prisma format",
     "prisma:migrate:deploy": "npx prisma migrate deploy",
-    "prisma:migrate:reset": "npx prisma migrate reset"
+    "prisma:migrate:reset": "npx prisma migrate reset",
+    "seed:manual": "tsx prisma/seed-manual.ts"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.1",
@@ -62,6 +63,7 @@
     "prisma": "^7.10.1",
     "source-map-support": "^0.5.21",
     "supertest": "^7.0.0",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.2",
     "vite": "^8.0.0",
     "vitest": "^4.1.2"

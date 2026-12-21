@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import type { OrganizationRole } from '../../generated/prisma/client.js';
@@ -24,6 +25,11 @@ export class OrganizationMembershipGuard implements CanActivate {
     if (typeof organizationId !== 'string') {
       throw new NotFoundException('Organization not found');
     }
+    await new ParseUUIDPipe().transform(organizationId, {
+      type: 'param',
+      data: 'organizationId',
+      metatype: String,
+    });
 
     const membership = await this.organizations.getMembershipForUser(
       organizationId,
