@@ -1,0 +1,181 @@
+# Manual API Test Data
+
+The seed script creates or reuses local development fixtures only. It does not
+delete existing records.
+
+## Generate the data
+
+```bash
+cd backend
+npm run seed:manual
+```
+
+The script prints all generated resource IDs and writes:
+
+- `test-data/manual-api-seed-output.json`
+- `test-data/manual-api.postman_environment.json`
+
+Import the JSON environment into Postman. It contains the local API URL,
+test-account credentials, organization IDs, workflow IDs, and version IDs.
+
+## Test accounts
+
+| Account  | Email                   | Password        | Membership                      |
+| -------- | ----------------------- | --------------- | ------------------------------- |
+| Owner A  | `owner-a@example.test`  | `FlowForge123!` | OWNER in Acme, MEMBER in Globex |
+| Member A | `member-a@example.test` | `FlowForge123!` | MEMBER in Acme                  |
+| Owner B  | `owner-b@example.test`  | `FlowForge123!` | OWNER in Globex                 |
+
+## Seeded workflows
+
+- **Order Processing**: PUBLISHED v1 linear DAG, DRAFT v2 diamond DAG,
+  PUBLISHED v3 linear DAG, and ARCHIVED v4 on an active workflow for isolated
+  archived-version mutation checks.
+- **Inventory Synchronization**: PUBLISHED version with disconnected/parallel
+  tasks.
+- **Cyclic Publishing Rejection**: DRAFT version with `cycle-a -> cycle-b` and
+  `cycle-b -> cycle-a`.
+- **Legacy Billing**: Workflow with `archivedAt` set, PUBLISHED v1 with tasks,
+  and ARCHIVED v2 for status-level immutability testing.
+- **Globex Incident Response**: PUBLISHED linear workflow owned by Globex.
+
+No execution records are seeded.
+
+## Suggested Postman order
+
+1. Register/login test accounts through `/auth/login`.
+2. Call `/auth/me`.
+3. Create/list/get organizations and verify OWNER/MEMBER visibility.
+4. Use Acme organization routes to:
+   - list workflows;
+   - get and update workflow metadata;
+   - list tasks and dependencies;
+   - get exact workflow versions.
+5. Use Owner A to create a new DRAFT from Order Processing v3.
+   Confirm the copied task IDs differ from v3.
+6. Mutate the new draft:
+   - add/update/delete a task;
+   - add/update/delete a dependency.
+7. Try the same mutations on Order v1/v3 and Legacy Billing.
+8. Publish the cyclic workflow and expect a 422 cycle error.
+9. Publish a valid draft and verify `publishedAt`.
+10. Start executions only for PUBLISHED workflows.
+11. Attempt draft, archived, cross-organization, malformed UUID, and unauthenticated requests.
+
+## Run the full Postman collection
+
+The sequential collection is `postman/FlowForge Manual API.postman_collection.json`.
+Its builder is `postman/build-manual-collection.mjs`; from `backend/`, rebuild it
+with:
+
+```bash
+node postman/build-manual-collection.mjs
+```
+
+Before each run, start the API at the environment's configured URL and refresh
+the seeded fixtures:
+
+```bash
+npm run seed:manual
+```
+
+Import both `postman/FlowForge Manual API.postman_collection.json` and
+`test-data/manual-api.postman_environment.json` into Postman. Select the
+**FlowForge Manual API** environment, open the collection's **Run** action,
+select all requests, and run one iteration. Collection Runner executes requests
+in the listed order and checks expected status codes and important response
+data. It captures newly created resource IDs automatically.
+
+The collection covers every currently implemented HTTP route:
+
+- Authentication: register, login, refresh, logout, logout-all, and current user.
+- Organizations: create, list, get, update, member listing, role changes, leave,
+  and member removal. Membership invitation/addition is not an implemented
+  endpoint.
+- Workflows: create/list/get/update/archive, version creation and exact-version
+  retrieval, and publishing.
+- Tasks and dependencies: create/list/get/update/delete tasks and
+  create/update/delete dependencies.
+- Executions: creation, automatic pinning to the latest published version,
+  rejection when no published version exists, and rejection for archived
+  workflows.
+
+It also exercises invalid DTOs and UUIDs, authentication failures, membership
+authorization and tenant isolation, cyclic publishing rejection, draft,
+published, and archived mutation restrictions, and execution-version pinning.
+Access-token expiry is not time-waited; the collection checks invalid-token and
+revoked-session behavior instead.
+
+The collection creates a uniquely named user, organization, workflow, versions,
+tasks, and executions on each run. It does not delete records, so test data
+accumulates intentionally rather than risking deletion of development data.
+It also changes and removes seeded memberships during authorization checks.
+Rerun `npm run seed:manual` before repeating the collection; this restores the
+seeded roles and memberships. The seed output and environment include generated
+IDs, so re-import/refresh the environment after reseeding if those fixture IDs
+changed.
+
+`noCookieBaseUrl` uses `127.0.0.1` while normal requests use `localhost`, keeping
+the negative-auth requests isolated from Postman's cookie jar for the normal API
+host. Update both URLs if the API runs on a different port or host.
+
+## Example task bodies
+
+Create:
+
+```json
+{
+  "taskKey": "notify-finance",
+  "name": "Notify Finance",
+  "description": "Notify the finance team after payment capture.",
+  "handlerKey": "finance.notify",
+  "configuration": {
+    "channel": "email",
+    "recipient": "finance@example.test"
+  },
+  "timeoutSeconds": 120,
+  "maxAttempts": 4,
+  "retryInitialDelaySeconds": 10,
+  "retryMaxDelaySeconds": 300,
+  "retryBackoffMultiplier": 1.5
+}
+```
+
+Update:
+
+```json
+{
+  "name": "Notify Finance Team",
+  "timeoutSeconds": 180,
+  "retryMaxDelaySeconds": 600
+}
+```
+
+Create dependency:
+
+```json
+{
+  "predecessorTaskId": "<task-id>",
+  "dependentTaskId": "<task-id>",
+  "condition": "SUCCESS"
+}
+```
+
+Update dependency:
+
+```json
+{
+  "condition": "SUCCESS"
+}
+```
+
+Start execution:
+
+```json
+{
+  "input": {
+    "orderId": "order-001",
+    "customerId": "customer-001"
+  }
+}
+```

@@ -1,0 +1,3280 @@
+{
+  "info": {
+    "name": "FlowForge - Full Manual API Run",
+    "description": "Sequential Postman Collection Runner checks for the implemented FlowForge API. Seed fixtures first with npm run seed:manual. Creates fresh temporary API resources each run; it does not clean them up.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "runId",
+      "value": ""
+    },
+    {
+      "key": "runEmail",
+      "value": ""
+    },
+    {
+      "key": "runOrgName",
+      "value": ""
+    },
+    {
+      "key": "runOrgSlug",
+      "value": ""
+    },
+    {
+      "key": "runWorkflowName",
+      "value": ""
+    },
+    {
+      "key": "runUserId",
+      "value": ""
+    },
+    {
+      "key": "ownerAId",
+      "value": ""
+    },
+    {
+      "key": "runOrganizationId",
+      "value": ""
+    },
+    {
+      "key": "acmeMemberAId",
+      "value": ""
+    },
+    {
+      "key": "acmeOwnerAId",
+      "value": ""
+    },
+    {
+      "key": "globexOwnerAMembershipId",
+      "value": ""
+    },
+    {
+      "key": "runWorkflowId",
+      "value": ""
+    },
+    {
+      "key": "runVersion1Id",
+      "value": ""
+    },
+    {
+      "key": "runTaskAId",
+      "value": ""
+    },
+    {
+      "key": "runTaskBId",
+      "value": ""
+    },
+    {
+      "key": "runDisposableTaskId",
+      "value": ""
+    },
+    {
+      "key": "runDependencyId",
+      "value": ""
+    },
+    {
+      "key": "runVersion2Id",
+      "value": ""
+    },
+    {
+      "key": "runTaskV2AId",
+      "value": ""
+    },
+    {
+      "key": "runExecution1Id",
+      "value": ""
+    },
+    {
+      "key": "runExecution2Id",
+      "value": ""
+    },
+    {
+      "key": "oldRefreshToken",
+      "value": ""
+    },
+    {
+      "key": "rotatedRefreshToken",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "00 - Setup",
+      "item": [
+        {
+          "name": "API health and initialize run",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/"
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "const runId = Date.now().toString();",
+                  "pm.collectionVariables.set(\"runId\", runId);",
+                  "pm.collectionVariables.set(\"runEmail\", \"postman-\" + runId + \"@example.test\");",
+                  "pm.collectionVariables.set(\"runOrgName\", \"Postman Run \" + runId);",
+                  "pm.collectionVariables.set(\"runOrgSlug\", \"postman-run-\" + runId);",
+                  "pm.collectionVariables.set(\"runWorkflowName\", \"Runner Workflow \" + runId);",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data).to.eql(\"Welcome to flowforge API!\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "01 - Authentication",
+      "item": [
+        {
+          "name": "Register a fresh runner user",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{runEmail}}\",\n  \"password\": \"FlowForge123!\",\n  \"name\": \"Postman Runner\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/auth/register"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "",
+                  "const setCookies = pm.response.headers.all()",
+                  "  .filter((header) => header.key.toLowerCase() === \"set-cookie\")",
+                  "  .map((header) => header.value)",
+                  "  .join(\"\\n\");",
+                  "function cookieValue(name) {",
+                  "  const match = setCookies.match(new RegExp(name + \"=([^;\\\\s]+)\"));",
+                  "  return match ? match[1] : undefined;",
+                  "}",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "pm.collectionVariables.set(\"runUserId\", data.id);",
+                  "pm.expect(data.email).to.eql(pm.collectionVariables.get(\"runEmail\"));",
+                  "pm.expect(data).not.to.have.property(\"passwordHash\");",
+                  "pm.expect(data).not.to.have.property(\"tokens\");",
+                  "const accessCookie = cookieValue(\"flowforge_access\");",
+                  "const refreshCookie = cookieValue(\"flowforge_refresh\");",
+                  "pm.expect(accessCookie).to.be.a(\"string\");",
+                  "pm.expect(refreshCookie).to.be.a(\"string\");",
+                  "pm.expect(setCookies).to.match(/flowforge_access=[^;]+;[^\\\\n]*HttpOnly/i);",
+                  "pm.expect(setCookies).to.match(/flowforge_refresh=[^;]+;[^\\\\n]*HttpOnly/i);",
+                  "pm.expect(setCookies).to.match(/SameSite=Lax/i);",
+                  "pm.collectionVariables.set(\"oldRefreshToken\", refreshCookie);",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject duplicate registration",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{runEmail}}\",\n  \"password\": \"FlowForge123!\",\n  \"name\": \"Duplicate User\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/auth/register"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 409\", () => pm.response.to.have.status(409));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject missing registration fields",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"not-an-email\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/auth/register"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 400\", () => pm.response.to.have.status(400));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject login with incorrect credentials",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{runEmail}}\",\n  \"password\": \"incorrect-password\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/auth/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read authenticated profile",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/auth/me"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "pm.expect(data.id).to.eql(pm.collectionVariables.get(\"runUserId\"));",
+                  "pm.expect(data.email).to.eql(pm.collectionVariables.get(\"runEmail\"));",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject protected profile without authentication",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{noCookieBaseUrl}}/auth/me"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject invalid access token",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Cookie",
+                "value": "flowforge_access=invalid-token"
+              }
+            ],
+            "url": "{{noCookieBaseUrl}}/auth/me"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rotate refresh token",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Cookie",
+                "value": "flowforge_refresh={{oldRefreshToken}}"
+              }
+            ],
+            "url": "{{noCookieBaseUrl}}/auth/refresh"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "const setCookies = pm.response.headers.all()",
+                  "  .filter((header) => header.key.toLowerCase() === \"set-cookie\")",
+                  "  .map((header) => header.value)",
+                  "  .join(\"\\n\");",
+                  "function cookieValue(name) {",
+                  "  const match = setCookies.match(new RegExp(name + \"=([^;\\\\s]+)\"));",
+                  "  return match ? match[1] : undefined;",
+                  "}",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "pm.expect(data.id).to.eql(pm.collectionVariables.get(\"runUserId\"));",
+                  "const rotatedRefreshToken = cookieValue(\"flowforge_refresh\");",
+                  "pm.expect(rotatedRefreshToken).to.be.a(\"string\");",
+                  "pm.expect(rotatedRefreshToken).not.to.eql(pm.collectionVariables.get(\"oldRefreshToken\"));",
+                  "pm.collectionVariables.set(\"rotatedRefreshToken\", rotatedRefreshToken);",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject reuse of old refresh token",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Cookie",
+                "value": "flowforge_refresh={{oldRefreshToken}}"
+              }
+            ],
+            "url": "{{noCookieBaseUrl}}/auth/refresh"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject access after refresh-token reuse revokes session",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/auth/me"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login runner user after session revocation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{runEmail}}\",\n  \"password\": \"FlowForge123!\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/auth/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.id).to.eql(pm.collectionVariables.get(\"runUserId\"));",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Logout current session",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/auth/logout"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 204\", () => pm.response.to.have.status(204));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Verify current logout invalidates access session",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/auth/me"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login before logout-all",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{runEmail}}\",\n  \"password\": \"FlowForge123!\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/auth/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Logout all sessions",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/auth/logout-all"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 204\", () => pm.response.to.have.status(204));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Verify logout-all invalidates access session",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/auth/me"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 401\", () => pm.response.to.have.status(401));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "02 - Organizations and membership",
+      "item": [
+        {
+          "name": "Login seeded Owner A",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{ownerAEmail}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/auth/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.collectionVariables.set(\"ownerAId\", data.id);",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create temporary organization",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"{{runOrgName}}\",\n  \"slug\": \"{{runOrgSlug}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "pm.collectionVariables.set(\"runOrganizationId\", data.id);",
+                  "pm.expect(data.role).to.eql(\"OWNER\");",
+                  "pm.expect(data.slug).to.eql(pm.collectionVariables.get(\"runOrgSlug\"));",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List organizations for current user",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "pm.expect(data.some((item) => item.id === pm.collectionVariables.get(\"runOrganizationId\"))).to.eql(true);",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get temporary organization",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.id).to.eql(pm.collectionVariables.get(\"runOrganizationId\"));",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update temporary organization",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"{{runOrgName}} Updated\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.name).to.eql(pm.collectionVariables.get(\"runOrgName\") + \" Updated\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List temporary organization members",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/members"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data).to.have.length(1); pm.expect(data[0].role).to.eql(\"OWNER\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject malformed organization UUID",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/not-a-uuid"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 400\", () => pm.response.to.have.status(400));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject malformed organization body",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 400\", () => pm.response.to.have.status(400));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login seeded Member A",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{memberAEmail}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/auth/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Member cannot update temporary organization",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Unauthorized Update\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 404\", () => pm.response.to.have.status(404));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "MEMBER cannot update Acme organization",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Unauthorized Member Update\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "MEMBER cannot create Acme workflow",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Unauthorized Member Workflow\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Non-member cannot read Globex organization",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{globexOrganizationId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 404\", () => pm.response.to.have.status(404));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Non-member cannot read Globex workflow",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{globexOrganizationId}}/workflows/{{globexWorkflowId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 404\", () => pm.response.to.have.status(404));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Non-member cannot create workflow in temporary organization",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Forbidden Workflow\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 404\", () => pm.response.to.have.status(404));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login seeded Owner A for Acme membership checks",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{ownerAEmail}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/auth/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Acme members and save member identifiers",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/members"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "const member = data.find((item) => item.user.email === pm.environment.get(\"memberAEmail\"));",
+                  "const owner = data.find((item) => item.user.email === pm.environment.get(\"ownerAEmail\"));",
+                  "pm.expect(member).to.exist;",
+                  "pm.expect(owner).to.exist;",
+                  "pm.collectionVariables.set(\"acmeMemberAId\", member.id);",
+                  "pm.collectionVariables.set(\"acmeOwnerAId\", owner.id);",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Promote Member A to ADMIN",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"ADMIN\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/members/{{acmeMemberAId}}/role"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.role).to.eql(\"ADMIN\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login as ADMIN Member A",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{memberAEmail}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/auth/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin can update organization metadata",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Acme API Runner Admin Update\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.name).to.eql(\"Acme API Runner Admin Update\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin cannot grant OWNER role",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"OWNER\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/members/{{acmeMemberAId}}/role"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin cannot remove OWNER",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/members/{{acmeOwnerAId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin cannot create workflow",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Admin Restricted Workflow\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 403\", () => pm.response.to.have.status(403));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login Owner A to restore membership fixture",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{ownerAEmail}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/auth/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Restore Acme organization name",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Acme Operations\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.name).to.eql(\"Acme Operations\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Restore Member A role to MEMBER",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"MEMBER\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/members/{{acmeMemberAId}}/role"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.role).to.eql(\"MEMBER\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Remove Member A from Acme",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/members/{{acmeMemberAId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 204\", () => pm.response.to.have.status(204));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login Owner B to test leaving an organization",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{ownerBEmail}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/auth/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Globex members and capture Owner A membership ID",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{globexOrganizationId}}/members"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "const ownerA = data.find((item) => item.user.email === pm.environment.get(\"ownerAEmail\"));",
+                  "pm.expect(ownerA).to.exist;",
+                  "pm.collectionVariables.set(\"globexOwnerAMembershipId\", ownerA.id);",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Promote Owner A membership in Globex to OWNER",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"OWNER\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{globexOrganizationId}}/members/{{globexOwnerAMembershipId}}/role"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.role).to.eql(\"OWNER\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login Owner A to leave Globex",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{ownerAEmail}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/auth/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Leave Globex with multiple owners",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{globexOrganizationId}}/members/me"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 204\", () => pm.response.to.have.status(204));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login Owner A for workflow API checks",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{ownerAEmail}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/auth/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "03 - Workflows, tasks, dependencies, publishing and executions",
+      "item": [
+        {
+          "name": "Create workflow and initial DRAFT version",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"{{runWorkflowName}}\",\n  \"description\": \"Created by sequential Postman API run\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "pm.collectionVariables.set(\"runWorkflowId\", data.id);",
+                  "pm.collectionVariables.set(\"runVersion1Id\", data.initialVersion.id);",
+                  "pm.expect(data.initialVersion.versionNumber).to.eql(1);",
+                  "pm.expect(data.initialVersion.status).to.eql(\"DRAFT\");",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List workflows",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows?page=1&limit=20"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.data.some((item) => item.id === pm.collectionVariables.get(\"runWorkflowId\"))).to.eql(true);",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get workflow details",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.id).to.eql(pm.collectionVariables.get(\"runWorkflowId\"));",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get exact DRAFT version",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.status).to.eql(\"DRAFT\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update workflow metadata",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"{{runWorkflowName}} Updated\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.name).to.eql(pm.collectionVariables.get(\"runWorkflowName\") + \" Updated\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject malformed workflow UUID",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/not-a-uuid"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 400\", () => pm.response.to.have.status(400));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject task mutations on ARCHIVED version",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"taskKey\": \"archived-version-task\",\n  \"name\": \"Archived Version Task\",\n  \"handlerKey\": \"task.archived\",\n  \"configuration\": {}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{orderWorkflowId}}/versions/{{orderV4Id}}/tasks"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 409\", () => pm.response.to.have.status(409));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject task updates on ARCHIVED version",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Should Not Update\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{orderWorkflowId}}/versions/{{orderV4Id}}/tasks/{{archivedWorkflowId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 409\", () => pm.response.to.have.status(409));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject task deletes on ARCHIVED version",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{orderWorkflowId}}/versions/{{orderV4Id}}/tasks/{{archivedWorkflowId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 409\", () => pm.response.to.have.status(409));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject dependency creation on ARCHIVED version",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"predecessorTaskId\": \"{{archivedWorkflowId}}\",\n  \"dependentTaskId\": \"{{archivedWorkflowId}}\",\n  \"condition\": \"SUCCESS\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{orderWorkflowId}}/versions/{{orderV4Id}}/dependencies"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 409\", () => pm.response.to.have.status(409));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject dependency updates on ARCHIVED version",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"condition\": \"SUCCESS\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{orderWorkflowId}}/versions/{{orderV4Id}}/dependencies/{{archivedWorkflowId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 409\", () => pm.response.to.have.status(409));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject dependency deletes on ARCHIVED version",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{orderWorkflowId}}/versions/{{orderV4Id}}/dependencies/{{archivedWorkflowId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 409\", () => pm.response.to.have.status(409));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create first task",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"taskKey\": \"validate-request\",\n  \"name\": \"Validate Request\",\n  \"description\": \"Check the request payload.\",\n  \"handlerKey\": \"request.validate\",\n  \"configuration\": {\n    \"schema\": \"order-v1\"\n  },\n  \"timeoutSeconds\": 30,\n  \"maxAttempts\": 3,\n  \"retryInitialDelaySeconds\": 5,\n  \"retryMaxDelaySeconds\": 300,\n  \"retryBackoffMultiplier\": 2\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/tasks"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.collectionVariables.set(\"runTaskAId\", data.id);",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create second task",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"taskKey\": \"process-request\",\n  \"name\": \"Process Request\",\n  \"handlerKey\": \"request.process\",\n  \"configuration\": {\n    \"mode\": \"safe\"\n  },\n  \"timeoutSeconds\": 90,\n  \"maxAttempts\": 5,\n  \"retryInitialDelaySeconds\": 10,\n  \"retryMaxDelaySeconds\": 600,\n  \"retryBackoffMultiplier\": 1.5\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/tasks"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.collectionVariables.set(\"runTaskBId\", data.id);",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create disposable task for delete test",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"taskKey\": \"temporary-task\",\n  \"name\": \"Temporary Task\",\n  \"handlerKey\": \"test.temporary\",\n  \"configuration\": {\n    \"remove\": true\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/tasks"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.collectionVariables.set(\"runDisposableTaskId\", data.id);",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject invalid task DTO",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"taskKey\": \"INVALID KEY\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/tasks"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 400\", () => pm.response.to.have.status(400));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List tasks and verify count",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/tasks?page=1&limit=20"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.data).to.have.length(3);",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get first task",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/tasks/{{runTaskAId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.taskKey).to.eql(\"validate-request\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update first task",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Validate Incoming Request\",\n  \"timeoutSeconds\": 45\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/tasks/{{runTaskAId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.name).to.eql(\"Validate Incoming Request\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete unused task",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/tasks/{{runDisposableTaskId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 204\", () => pm.response.to.have.status(204));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create dependency A to B",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"predecessorTaskId\": \"{{runTaskAId}}\",\n  \"dependentTaskId\": \"{{runTaskBId}}\",\n  \"condition\": \"SUCCESS\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/dependencies"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.collectionVariables.set(\"runDependencyId\", data.id);",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject duplicate dependency",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"predecessorTaskId\": \"{{runTaskAId}}\",\n  \"dependentTaskId\": \"{{runTaskBId}}\",\n  \"condition\": \"SUCCESS\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/dependencies"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 409\", () => pm.response.to.have.status(409));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject invalid dependency DTO",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"predecessorTaskId\": \"not-a-uuid\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/dependencies"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 400\", () => pm.response.to.have.status(400));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject malformed dependency route UUID",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"condition\": \"SUCCESS\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/dependencies/not-a-uuid"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 400\", () => pm.response.to.have.status(400));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update dependency",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"condition\": \"SUCCESS\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/dependencies/{{runDependencyId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete dependency before rebuilding publishable DAG",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/dependencies/{{runDependencyId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 204\", () => pm.response.to.have.status(204));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Recreate dependency for valid DAG",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"predecessorTaskId\": \"{{runTaskAId}}\",\n  \"dependentTaskId\": \"{{runTaskBId}}\",\n  \"condition\": \"SUCCESS\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/dependencies"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.collectionVariables.set(\"runDependencyId\", data.id);",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject cyclic seeded draft on publish",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{cyclicWorkflowId}}/versions/{{cyclicV1Id}}/publish"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 422\", () => pm.response.to.have.status(422));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject execution when workflow has no PUBLISHED version",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"input\": {\n    \"requestId\": \"draft-only\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/executions"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 409\", () => pm.response.to.have.status(409));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Publish valid version 1",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/publish"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.status).to.eql(\"PUBLISHED\"); pm.expect(data.publishedAt).to.be.a(\"string\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject creating tasks in published version",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"taskKey\": \"late-task\",\n  \"name\": \"Late Task\",\n  \"handlerKey\": \"task.late\",\n  \"configuration\": {}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/tasks"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 409\", () => pm.response.to.have.status(409));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject updating tasks in published version",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Mutation Attempt\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/tasks/{{runTaskAId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 409\", () => pm.response.to.have.status(409));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject deleting tasks in published version",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/tasks/{{runTaskBId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 409\", () => pm.response.to.have.status(409));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject creating dependencies in published version",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"predecessorTaskId\": \"{{runTaskBId}}\",\n  \"dependentTaskId\": \"{{runTaskAId}}\",\n  \"condition\": \"SUCCESS\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/dependencies"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 409\", () => pm.response.to.have.status(409));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject updating dependencies in published version",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"condition\": \"SUCCESS\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/dependencies/{{runDependencyId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 409\", () => pm.response.to.have.status(409));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject deleting dependencies in published version",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion1Id}}/dependencies/{{runDependencyId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 409\", () => pm.response.to.have.status(409));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject client-selected workflow version for execution",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"workflowVersionId\": \"{{runVersion1Id}}\",\n  \"input\": {\n    \"requestId\": \"client-selected-version\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/executions"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 400\", () => pm.response.to.have.status(400));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create execution pinned to published version 1",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"input\": {\n    \"requestId\": \"postman-run-001\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/executions"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "pm.collectionVariables.set(\"runExecution1Id\", data.id);",
+                  "pm.expect(data.workflowVersionId).to.eql(pm.collectionVariables.get(\"runVersion1Id\"));",
+                  "pm.expect(data.taskExecutions.length).to.eql(2);",
+                  "pm.expect(data.taskExecutions.every((item) => item.workflowVersionId === data.workflowVersionId)).to.eql(true);",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create draft version 2 copied from published version 1",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "pm.collectionVariables.set(\"runVersion2Id\", data.id);",
+                  "pm.expect(data.versionNumber).to.eql(2);",
+                  "pm.expect(data.status).to.eql(\"DRAFT\");",
+                  "pm.expect(data.taskDefinitions).to.have.length(2);",
+                  "const copiedTask = data.taskDefinitions.find((task) => task.taskKey === \"validate-request\");",
+                  "pm.expect(copiedTask).to.exist;",
+                  "pm.expect(copiedTask.id).not.to.eql(pm.collectionVariables.get(\"runTaskAId\"));",
+                  "pm.collectionVariables.set(\"runTaskV2AId\", copiedTask.id);",
+                  "pm.expect(data.dependencies).to.have.length(1);",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update copied task in draft version 2",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Updated Copied Task\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion2Id}}/tasks/{{runTaskV2AId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.name).to.eql(\"Updated Copied Task\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Publish version 2",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/versions/{{runVersion2Id}}/publish"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.status).to.eql(\"PUBLISHED\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create execution pinned to newer published version 2",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"input\": {\n    \"requestId\": \"postman-run-002\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/executions"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "pm.collectionVariables.set(\"runExecution2Id\", data.id);",
+                  "pm.expect(data.workflowVersionId).to.eql(pm.collectionVariables.get(\"runVersion2Id\"));",
+                  "pm.expect(data.taskExecutions.every((item) => item.workflowVersionId === data.workflowVersionId)).to.eql(true);",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Archive temporary workflow",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.archivedAt).to.be.a(\"string\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject execution creation for archived workflow",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"input\": {\n    \"requestId\": \"archived-workflow\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}/executions"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 409\", () => pm.response.to.have.status(409));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject workflow metadata update after archive",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Should Not Update\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{runWorkflowId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 409\", () => pm.response.to.have.status(409));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
