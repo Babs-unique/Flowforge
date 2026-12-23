@@ -141,7 +141,7 @@ export class SchedulerService {
 
       if (rootTaskIds.length > 0) {
         await transaction.taskExecution.updateMany({
-Rea          where: {
+          where: {
             workflowExecutionId: execution.id,
             workflowVersionId: version.id,
             taskDefinitionId: { in: rootTaskIds },

@@ -61,6 +61,8 @@ export const environmentSchema = z
       .enum(['development', 'production', 'test'])
       .default('development'),
     PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+    SCHEDULER_POLL_INTERVAL_MS: z.coerce.number().int().min(1000).default(5000),
+    SCHEDULER_BATCH_SIZE: z.coerce.number().int().min(1).default(100),
     DATABASE_URL: z
       .string()
       .url()
