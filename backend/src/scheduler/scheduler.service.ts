@@ -1,4 +1,6 @@
+import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, NotFoundException } from '@nestjs/common';
+import type { Queue } from 'bullmq';
 import {
   DependencyCondition,
   Prisma,
@@ -6,10 +8,58 @@ import {
   WorkflowExecutionStatus,
 } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import {
+  TASK_EXECUTION_JOB,
+  TASK_EXECUTION_QUEUE,
+} from './scheduler.constants.js';
 
 @Injectable()
 export class SchedulerService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @InjectQueue(TASK_EXECUTION_QUEUE)
+    private readonly taskExecutionQueue: Queue,
+  ) {}
+
+  async dispatchReadyTasks(workflowExecutionId: string): Promise<{
+    selected: number;
+    dispatched: number;
+    failed: number;
+  }> {
+    const readyTasks = await this.prisma.taskExecution.findMany({
+      where: {
+        workflowExecutionId,
+        status: TaskExecutionStatus.READY,
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+    });
+
+    let dispatched = 0;
+    let failed = 0;
+    for (const task of readyTasks) {
+      if (!(await this.claimTaskForDispatch(task.id))) {
+        continue;
+      }
+
+      try {
+        await this.taskExecutionQueue.add(
+          TASK_EXECUTION_JOB,
+          { taskExecutionId: task.id },
+          { jobId: task.id },
+        );
+        dispatched += 1;
+      } catch {
+        failed += 1;
+        await this.prisma.taskExecution.updateMany({
+          where: { id: task.id, status: TaskExecutionStatus.QUEUED },
+          data: { status: TaskExecutionStatus.READY },
+        });
+      }
+    }
+
+    return { selected: readyTasks.length, dispatched, failed };
+  }
 
   async initializeExecution(workflowExecutionId: string): Promise<boolean> {
     return this.prisma.$transaction(async (transaction) => {
@@ -91,7 +141,7 @@ export class SchedulerService {
 
       if (rootTaskIds.length > 0) {
         await transaction.taskExecution.updateMany({
-          where: {
+Rea          where: {
             workflowExecutionId: execution.id,
             workflowVersionId: version.id,
             taskDefinitionId: { in: rootTaskIds },

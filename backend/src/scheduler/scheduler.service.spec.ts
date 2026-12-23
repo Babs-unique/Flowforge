@@ -22,11 +22,16 @@ function createHarness() {
     },
   };
   const prisma = {
+    taskExecution: {
+      findMany: vi.fn().mockResolvedValue([{ id: 'dependent-execution' }]),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    },
     $transaction: vi.fn(
       async <T>(callback: (client: typeof transaction) => Promise<T>) =>
         callback(transaction),
     ),
   };
+  const queue = { add: vi.fn().mockResolvedValue({}) };
 
   transaction.workflowExecution.findUnique.mockResolvedValue({
     id: 'execution-id',
@@ -65,13 +70,77 @@ function createHarness() {
     },
   ]);
 
-  return { prisma, transaction };
+  return { prisma, transaction, queue };
 }
 
 describe('SchedulerService', () => {
+  it('claims eligible READY tasks and publishes task execution jobs', async () => {
+    const { prisma, transaction, queue } = createHarness();
+    transaction.taskDependency.findMany.mockResolvedValue([]);
+    const service = new SchedulerService(
+      prisma as unknown as PrismaService,
+      queue as never,
+    );
+
+    await expect(
+      service.dispatchReadyTasks('workflow-execution'),
+    ).resolves.toEqual({
+      selected: 1,
+      dispatched: 1,
+      failed: 0,
+    });
+
+    expect(prisma.taskExecution.findMany).toHaveBeenCalledWith({
+      where: {
+        workflowExecutionId: 'workflow-execution',
+        status: TaskExecutionStatus.READY,
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+    });
+    expect(queue.add).toHaveBeenCalledWith(
+      'execute-task',
+      { taskExecutionId: 'dependent-execution' },
+      { jobId: 'dependent-execution' },
+    );
+    expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith({
+      where: { id: 'dependent-execution', status: TaskExecutionStatus.READY },
+      data: { status: TaskExecutionStatus.QUEUED },
+    });
+  });
+
+  it('returns a failed task to READY when queue publication fails', async () => {
+    const { prisma, transaction, queue } = createHarness();
+    transaction.taskDependency.findMany.mockResolvedValue([]);
+    queue.add.mockRejectedValue(new Error('Redis unavailable'));
+    const service = new SchedulerService(
+      prisma as unknown as PrismaService,
+      queue as never,
+    );
+
+    await expect(
+      service.dispatchReadyTasks('workflow-execution'),
+    ).resolves.toEqual({
+      selected: 1,
+      dispatched: 0,
+      failed: 1,
+    });
+
+    expect(prisma.taskExecution.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'dependent-execution',
+        status: TaskExecutionStatus.QUEUED,
+      },
+      data: { status: TaskExecutionStatus.READY },
+    });
+  });
+
   it('claims a pending execution and initializes tasks from its pinned version', async () => {
-    const { prisma, transaction } = createHarness();
-    const service = new SchedulerService(prisma as unknown as PrismaService);
+    const { prisma, transaction, queue } = createHarness();
+    const service = new SchedulerService(
+      prisma as unknown as PrismaService,
+      queue as never,
+    );
 
     await expect(service.initializeExecution('execution-id')).resolves.toBe(
       true,
@@ -162,14 +231,17 @@ describe('SchedulerService', () => {
   });
 
   it('does not claim or initialize an execution that is not pending', async () => {
-    const { prisma, transaction } = createHarness();
+    const { prisma, transaction, queue } = createHarness();
     transaction.workflowExecution.findUnique.mockResolvedValue({
       id: 'execution-id',
       organizationId: 'organization-id',
       workflowVersionId: 'pinned-version-id',
       status: WorkflowExecutionStatus.RUNNING,
     });
-    const service = new SchedulerService(prisma as unknown as PrismaService);
+    const service = new SchedulerService(
+      prisma as unknown as PrismaService,
+      queue as never,
+    );
 
     await expect(service.initializeExecution('execution-id')).resolves.toBe(
       false,
@@ -181,9 +253,12 @@ describe('SchedulerService', () => {
   });
 
   it('stops when another scheduler has already claimed the pending execution', async () => {
-    const { prisma, transaction } = createHarness();
+    const { prisma, transaction, queue } = createHarness();
     transaction.workflowExecution.updateMany.mockResolvedValue({ count: 0 });
-    const service = new SchedulerService(prisma as unknown as PrismaService);
+    const service = new SchedulerService(
+      prisma as unknown as PrismaService,
+      queue as never,
+    );
 
     await expect(service.initializeExecution('execution-id')).resolves.toBe(
       false,
@@ -194,9 +269,12 @@ describe('SchedulerService', () => {
   });
 
   it('rejects a missing execution without attempting to claim it', async () => {
-    const { prisma, transaction } = createHarness();
+    const { prisma, transaction, queue } = createHarness();
     transaction.workflowExecution.findUnique.mockResolvedValue(null);
-    const service = new SchedulerService(prisma as unknown as PrismaService);
+    const service = new SchedulerService(
+      prisma as unknown as PrismaService,
+      queue as never,
+    );
 
     await expect(
       service.initializeExecution('missing-execution-id'),
@@ -206,10 +284,13 @@ describe('SchedulerService', () => {
   });
 
   it('rolls back initialization when task creation fails', async () => {
-    const { prisma, transaction } = createHarness();
+    const { prisma, transaction, queue } = createHarness();
     const failure = new Error('task creation failed');
     transaction.taskExecution.createMany.mockRejectedValue(failure);
-    const service = new SchedulerService(prisma as unknown as PrismaService);
+    const service = new SchedulerService(
+      prisma as unknown as PrismaService,
+      queue as never,
+    );
 
     await expect(service.initializeExecution('execution-id')).rejects.toBe(
       failure,
@@ -220,9 +301,12 @@ describe('SchedulerService', () => {
   });
 
   it('rejects an execution whose pinned workflow version is missing', async () => {
-    const { prisma, transaction } = createHarness();
+    const { prisma, transaction, queue } = createHarness();
     transaction.workflowVersion.findFirst.mockResolvedValue(null);
-    const service = new SchedulerService(prisma as unknown as PrismaService);
+    const service = new SchedulerService(
+      prisma as unknown as PrismaService,
+      queue as never,
+    );
 
     await expect(
       service.initializeExecution('execution-id'),
@@ -233,14 +317,17 @@ describe('SchedulerService', () => {
   });
 
   it('claims an eligible READY task with one conditional READY-to-QUEUED update', async () => {
-    const { prisma, transaction } = createHarness();
+    const { prisma, transaction, queue } = createHarness();
     transaction.taskDependency.findMany.mockResolvedValue([
       {
         predecessorTaskId: 'predecessor-task',
         condition: 'SUCCESS',
       },
     ]);
-    const service = new SchedulerService(prisma as unknown as PrismaService);
+    const service = new SchedulerService(
+      prisma as unknown as PrismaService,
+      queue as never,
+    );
 
     await expect(
       service.claimTaskForDispatch('dependent-execution'),
@@ -267,7 +354,7 @@ describe('SchedulerService', () => {
   });
 
   it('does not claim a task whose dependencies are not satisfied', async () => {
-    const { prisma, transaction } = createHarness();
+    const { prisma, transaction, queue } = createHarness();
     transaction.taskDependency.findMany.mockResolvedValue([
       {
         predecessorTaskId: 'predecessor-task',
@@ -280,7 +367,10 @@ describe('SchedulerService', () => {
         status: TaskExecutionStatus.RUNNING,
       },
     ]);
-    const service = new SchedulerService(prisma as unknown as PrismaService);
+    const service = new SchedulerService(
+      prisma as unknown as PrismaService,
+      queue as never,
+    );
 
     await expect(
       service.claimTaskForDispatch('dependent-execution'),
@@ -290,7 +380,7 @@ describe('SchedulerService', () => {
   });
 
   it('returns false when another scheduler has already claimed the READY task', async () => {
-    const { prisma, transaction } = createHarness();
+    const { prisma, transaction, queue } = createHarness();
     transaction.taskDependency.findMany.mockResolvedValue([
       {
         predecessorTaskId: 'predecessor-task',
@@ -298,7 +388,10 @@ describe('SchedulerService', () => {
       },
     ]);
     transaction.taskExecution.updateMany.mockResolvedValue({ count: 0 });
-    const service = new SchedulerService(prisma as unknown as PrismaService);
+    const service = new SchedulerService(
+      prisma as unknown as PrismaService,
+      queue as never,
+    );
 
     await expect(
       service.claimTaskForDispatch('dependent-execution'),
@@ -314,7 +407,7 @@ describe('SchedulerService', () => {
   });
 
   it('does not claim a task that is no longer READY', async () => {
-    const { prisma, transaction } = createHarness();
+    const { prisma, transaction, queue } = createHarness();
     transaction.taskExecution.findUnique.mockResolvedValue({
       id: 'dependent-execution',
       workflowExecutionId: 'workflow-execution',
@@ -322,7 +415,10 @@ describe('SchedulerService', () => {
       taskDefinitionId: 'dependent-task',
       status: TaskExecutionStatus.QUEUED,
     });
-    const service = new SchedulerService(prisma as unknown as PrismaService);
+    const service = new SchedulerService(
+      prisma as unknown as PrismaService,
+      queue as never,
+    );
 
     await expect(
       service.claimTaskForDispatch('dependent-execution'),
