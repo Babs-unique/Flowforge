@@ -1,7 +1,4 @@
-import {
-  TaskExecutionStatus,
-  WorkflowExecutionStatus,
-} from '../generated/prisma/client.js';
+import { WorkflowExecutionStatus } from '../generated/prisma/client.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { SchedulerService } from './scheduler.service.js';
 import { SchedulerLoopService } from './scheduler-loop.service.js';
@@ -18,11 +15,9 @@ describe('SchedulerLoopService', () => {
     };
     const scheduler = {
       initializeExecution: vi.fn().mockResolvedValue(true),
-      dispatchReadyTasks: vi.fn().mockResolvedValue({
-        selected: 1,
-        dispatched: 1,
-        failed: 0,
-      }),
+      reconcileExecution: vi
+        .fn()
+        .mockResolvedValue(WorkflowExecutionStatus.RUNNING),
     };
     const config = { get: vi.fn((_key: string, fallback: number) => fallback) };
     const loop = new SchedulerLoopService(
@@ -35,7 +30,7 @@ describe('SchedulerLoopService', () => {
 
     expect(prisma.workflowExecution.findMany).toHaveBeenNthCalledWith(1, {
       where: { status: WorkflowExecutionStatus.PENDING },
-      orderBy: { createdAt: 'asc' },
+      orderBy: { id: 'asc' },
       take: 100,
       select: { id: true },
     });
@@ -45,13 +40,12 @@ describe('SchedulerLoopService', () => {
     expect(prisma.workflowExecution.findMany).toHaveBeenNthCalledWith(2, {
       where: {
         status: WorkflowExecutionStatus.RUNNING,
-        taskExecutions: { some: { status: TaskExecutionStatus.READY } },
       },
-      orderBy: { createdAt: 'asc' },
+      orderBy: { id: 'asc' },
       take: 100,
       select: { id: true },
     });
-    expect(scheduler.dispatchReadyTasks).toHaveBeenCalledWith(
+    expect(scheduler.reconcileExecution).toHaveBeenCalledWith(
       'running-execution',
     );
   });
@@ -73,7 +67,7 @@ describe('SchedulerLoopService', () => {
     };
     const scheduler = {
       initializeExecution: vi.fn(),
-      dispatchReadyTasks: vi.fn(),
+      reconcileExecution: vi.fn(),
     };
     const config = { get: vi.fn((_key: string, fallback: number) => fallback) };
     const loop = new SchedulerLoopService(

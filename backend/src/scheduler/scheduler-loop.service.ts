@@ -1,10 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import {
-  TaskExecutionStatus,
-  WorkflowExecutionStatus,
-} from '../generated/prisma/client.js';
+import { WorkflowExecutionStatus } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SchedulerService } from './scheduler.service.js';
 
@@ -15,6 +12,8 @@ export class SchedulerLoopService {
   private readonly batchSize: number;
   private lastCycleStartedAt = 0;
   private polling = false;
+  private pendingCursor: string | undefined;
+  private runningCursor: string | undefined;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -43,12 +42,28 @@ export class SchedulerLoopService {
   }
 
   private async initializePendingExecutions(): Promise<void> {
-    const executions = await this.prisma.workflowExecution.findMany({
-      where: { status: WorkflowExecutionStatus.PENDING },
-      orderBy: { createdAt: 'asc' },
+    let executions = await this.prisma.workflowExecution.findMany({
+      where: {
+        status: WorkflowExecutionStatus.PENDING,
+        ...(this.pendingCursor ? { id: { gt: this.pendingCursor } } : {}),
+      },
+      orderBy: { id: 'asc' },
       take: this.batchSize,
       select: { id: true },
     });
+    if (this.pendingCursor && executions.length === 0) {
+      this.pendingCursor = undefined;
+      executions = await this.prisma.workflowExecution.findMany({
+        where: { status: WorkflowExecutionStatus.PENDING },
+        orderBy: { id: 'asc' },
+        take: this.batchSize,
+        select: { id: true },
+      });
+    }
+    this.pendingCursor =
+      executions.length === this.batchSize
+        ? executions[executions.length - 1]?.id
+        : undefined;
 
     for (const execution of executions) {
       try {
@@ -63,19 +78,32 @@ export class SchedulerLoopService {
   }
 
   private async dispatchRunningExecutions(): Promise<void> {
-    const executions = await this.prisma.workflowExecution.findMany({
+    let executions = await this.prisma.workflowExecution.findMany({
       where: {
         status: WorkflowExecutionStatus.RUNNING,
-        taskExecutions: { some: { status: TaskExecutionStatus.READY } },
+        ...(this.runningCursor ? { id: { gt: this.runningCursor } } : {}),
       },
-      orderBy: { createdAt: 'asc' },
+      orderBy: { id: 'asc' },
       take: this.batchSize,
       select: { id: true },
     });
+    if (this.runningCursor && executions.length === 0) {
+      this.runningCursor = undefined;
+      executions = await this.prisma.workflowExecution.findMany({
+        where: { status: WorkflowExecutionStatus.RUNNING },
+        orderBy: { id: 'asc' },
+        take: this.batchSize,
+        select: { id: true },
+      });
+    }
+    this.runningCursor =
+      executions.length === this.batchSize
+        ? executions[executions.length - 1]?.id
+        : undefined;
 
     for (const execution of executions) {
       try {
-        await this.scheduler.dispatchReadyTasks(execution.id);
+        await this.scheduler.reconcileExecution(execution.id);
       } catch (error) {
         this.logger.error(
           `Failed to dispatch tasks for workflow execution ${execution.id}`,

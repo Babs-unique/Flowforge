@@ -1,0 +1,149 @@
+import { OutboxStatus } from '../generated/prisma/client.js';
+import type { PrismaService } from '../prisma/prisma.service.js';
+import { OutboxPublisherService } from './outbox-publisher.service.js';
+
+function createHarness() {
+  const record: {
+    id: string;
+    eventType: string;
+    aggregateType: string;
+    aggregateId: string;
+    payload: { taskExecutionId: string };
+    status: OutboxStatus;
+    attempts: number;
+    nextAttemptAt: Date | null;
+    lockedAt: Date | null;
+    createdAt: Date;
+    updatedAt: Date;
+    publishedAt: Date | null;
+    lastError: string | null;
+  } = {
+    id: 'outbox-id',
+    eventType: 'task.execution.dispatch',
+    aggregateType: 'TaskExecution',
+    aggregateId: 'task-execution-id',
+    payload: { taskExecutionId: 'task-execution-id' },
+    status: OutboxStatus.PENDING,
+    attempts: 0,
+    nextAttemptAt: null,
+    lockedAt: null,
+    createdAt: new Date('2026-01-01T00:00:00Z'),
+    updatedAt: new Date('2026-01-01T00:00:00Z'),
+    publishedAt: null,
+    lastError: null,
+  };
+  const prisma = {
+    outbox: {
+      findMany: vi.fn().mockResolvedValue([record]),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    },
+  };
+  const queue = { add: vi.fn().mockResolvedValue({}) };
+  const config = { get: vi.fn((_key: string, fallback: number) => fallback) };
+  const publisher = new OutboxPublisherService(
+    prisma as unknown as PrismaService,
+    queue as never,
+    config as never,
+  );
+  return { publisher, prisma, queue, record };
+}
+
+describe('OutboxPublisherService', () => {
+  it('claims pending outbox records, publishes stable job ids, and acknowledges success', async () => {
+    const { publisher, prisma, queue } = createHarness();
+    const now = new Date('2026-12-24T00:00:00Z');
+
+    await expect(publisher.publishBatch(now)).resolves.toEqual({
+      published: 1,
+      failed: 0,
+    });
+
+    expect(prisma.outbox.updateMany).toHaveBeenNthCalledWith(1, {
+      where: {
+        id: 'outbox-id',
+        status: OutboxStatus.PENDING,
+        OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }],
+      },
+      data: {
+        status: OutboxStatus.PROCESSING,
+        lockedAt: now,
+        attempts: { increment: 1 },
+        lastError: null,
+      },
+    });
+    expect(queue.add).toHaveBeenCalledWith(
+      'execute-task',
+      { taskExecutionId: 'task-execution-id' },
+      { jobId: 'task-execution-id' },
+    );
+    expect(prisma.outbox.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: 'outbox-id', status: OutboxStatus.PROCESSING },
+      data: {
+        status: OutboxStatus.PUBLISHED,
+        publishedAt: expect.any(Date),
+        lockedAt: null,
+        nextAttemptAt: null,
+        lastError: null,
+      },
+    });
+  });
+
+  it('stores publication failure details and a retry time without changing task state', async () => {
+    const { publisher, prisma, queue } = createHarness();
+    queue.add.mockRejectedValue(new Error('Redis unavailable'));
+    const now = new Date('2026-12-24T00:00:00Z');
+
+    await expect(publisher.publishBatch(now)).resolves.toEqual({
+      published: 0,
+      failed: 1,
+    });
+
+    expect(prisma.outbox.updateMany).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: { id: 'outbox-id', status: OutboxStatus.PROCESSING },
+        data: expect.objectContaining({
+          status: OutboxStatus.FAILED,
+          lastError: 'Redis unavailable',
+          nextAttemptAt: new Date(now.getTime() + 1000),
+          lockedAt: null,
+        }),
+      }),
+    );
+  });
+
+  it('does not publish a record claimed by another publisher', async () => {
+    const { publisher, prisma, queue } = createHarness();
+    prisma.outbox.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(publisher.publishBatch()).resolves.toEqual({
+      published: 0,
+      failed: 0,
+    });
+    expect(queue.add).not.toHaveBeenCalled();
+  });
+
+  it('reclaims a processing record left without a lock by a previous publisher', async () => {
+    const { publisher, prisma, queue, record } = createHarness();
+    record.status = OutboxStatus.PROCESSING;
+    record.attempts = 2;
+    record.lockedAt = null;
+
+    await expect(publisher.publishBatch()).resolves.toEqual({
+      published: 1,
+      failed: 0,
+    });
+
+    expect(prisma.outbox.updateMany).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: 'outbox-id',
+          status: OutboxStatus.PROCESSING,
+          OR: expect.arrayContaining([{ lockedAt: null }]),
+        }),
+      }),
+    );
+    expect(queue.add).toHaveBeenCalledTimes(1);
+  });
+});
