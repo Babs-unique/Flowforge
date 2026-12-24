@@ -1,6 +1,6 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger } from '@nestjs/common';
-import type { ConfigService } from '@nestjs/config';
+import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import type { Queue } from 'bullmq';
 import { OutboxStatus, Prisma } from '../generated/prisma/client.js';
@@ -73,12 +73,16 @@ export class OutboxPublisherService {
     let published = 0;
     let failed = 0;
     for (const candidate of candidates) {
+      const claimAt = new Date();
+      const claimStaleBefore = new Date(
+        claimAt.getTime() - OUTBOX_LOCK_TIMEOUT_MS,
+      );
       const claimWhere: Prisma.OutboxWhereInput =
         candidate.status === OutboxStatus.PROCESSING
           ? {
               id: candidate.id,
               status: OutboxStatus.PROCESSING,
-              OR: [{ lockedAt: null }, { lockedAt: { lte: staleBefore } }],
+              OR: [{ lockedAt: null }, { lockedAt: { lte: claimStaleBefore } }],
             }
           : {
               id: candidate.id,
@@ -89,7 +93,7 @@ export class OutboxPublisherService {
         where: claimWhere,
         data: {
           status: OutboxStatus.PROCESSING,
-          lockedAt: now,
+          lockedAt: claimAt,
           attempts: { increment: 1 },
           lastError: null,
         },
@@ -108,8 +112,12 @@ export class OutboxPublisherService {
           { taskExecutionId },
           { jobId: taskExecutionId },
         );
-        await this.prisma.outbox.updateMany({
-          where: { id: candidate.id, status: OutboxStatus.PROCESSING },
+        const acknowledgement = await this.prisma.outbox.updateMany({
+          where: {
+            id: candidate.id,
+            status: OutboxStatus.PROCESSING,
+            lockedAt: claimAt,
+          },
           data: {
             status: OutboxStatus.PUBLISHED,
             publishedAt: new Date(),
@@ -118,6 +126,7 @@ export class OutboxPublisherService {
             lastError: null,
           },
         });
+        if (acknowledgement.count !== 1) continue;
         published += 1;
       } catch (error) {
         const attempts = candidate.attempts + 1;
@@ -126,8 +135,12 @@ export class OutboxPublisherService {
           MAX_RETRY_DELAY_MS,
         );
         const message = error instanceof Error ? error.message : String(error);
-        await this.prisma.outbox.updateMany({
-          where: { id: candidate.id, status: OutboxStatus.PROCESSING },
+        const failureUpdate = await this.prisma.outbox.updateMany({
+          where: {
+            id: candidate.id,
+            status: OutboxStatus.PROCESSING,
+            lockedAt: claimAt,
+          },
           data: {
             status: OutboxStatus.FAILED,
             lastError: message.slice(0, 4000),
@@ -135,6 +148,7 @@ export class OutboxPublisherService {
             lockedAt: null,
           },
         });
+        if (failureUpdate.count !== 1) continue;
         failed += 1;
         this.logger.error(
           `Failed to publish outbox record ${candidate.id}: ${message}`,

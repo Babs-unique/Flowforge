@@ -58,6 +58,8 @@ describe('OutboxPublisherService', () => {
       failed: 0,
     });
 
+    const claimAt = prisma.outbox.updateMany.mock.calls[0]?.[0].data.lockedAt;
+
     expect(prisma.outbox.updateMany).toHaveBeenNthCalledWith(1, {
       where: {
         id: 'outbox-id',
@@ -66,7 +68,7 @@ describe('OutboxPublisherService', () => {
       },
       data: {
         status: OutboxStatus.PROCESSING,
-        lockedAt: now,
+        lockedAt: expect.any(Date),
         attempts: { increment: 1 },
         lastError: null,
       },
@@ -77,7 +79,11 @@ describe('OutboxPublisherService', () => {
       { jobId: 'task-execution-id' },
     );
     expect(prisma.outbox.updateMany).toHaveBeenNthCalledWith(2, {
-      where: { id: 'outbox-id', status: OutboxStatus.PROCESSING },
+      where: {
+        id: 'outbox-id',
+        status: OutboxStatus.PROCESSING,
+        lockedAt: claimAt,
+      },
       data: {
         status: OutboxStatus.PUBLISHED,
         publishedAt: expect.any(Date),
@@ -101,7 +107,11 @@ describe('OutboxPublisherService', () => {
     expect(prisma.outbox.updateMany).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
-        where: { id: 'outbox-id', status: OutboxStatus.PROCESSING },
+        where: expect.objectContaining({
+          id: 'outbox-id',
+          status: OutboxStatus.PROCESSING,
+          lockedAt: expect.any(Date),
+        }),
         data: expect.objectContaining({
           status: OutboxStatus.FAILED,
           lastError: 'Redis unavailable',
@@ -145,5 +155,73 @@ describe('OutboxPublisherService', () => {
       }),
     );
     expect(queue.add).toHaveBeenCalledTimes(1);
+  });
+
+  it('derives the stale-claim cutoff from the timestamp written for that claim', async () => {
+    const { publisher, prisma, record } = createHarness();
+    record.status = OutboxStatus.PROCESSING;
+    record.lockedAt = new Date(Date.now() - 6 * 60 * 1000);
+
+    await publisher.publishBatch();
+
+    const claim = prisma.outbox.updateMany.mock.calls[0]?.[0];
+    const claimedAt = claim?.data.lockedAt;
+    const staleCutoff = claim?.where.OR?.[1]?.lockedAt?.lte;
+    expect(claimedAt).toBeInstanceOf(Date);
+    expect(staleCutoff).toBeInstanceOf(Date);
+    expect(
+      (claimedAt as Date).getTime() - (staleCutoff as Date).getTime(),
+    ).toBe(5 * 60 * 1000);
+  });
+
+  it('does not report success or overwrite state after another publisher takes over the claim', async () => {
+    const { publisher, prisma, queue } = createHarness();
+    prisma.outbox.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 });
+
+    await expect(publisher.publishBatch()).resolves.toEqual({
+      published: 0,
+      failed: 0,
+    });
+
+    const claimAt = prisma.outbox.updateMany.mock.calls[0]?.[0].data.lockedAt;
+    expect(prisma.outbox.updateMany).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: {
+          id: 'outbox-id',
+          status: OutboxStatus.PROCESSING,
+          lockedAt: claimAt,
+        },
+      }),
+    );
+    expect(queue.add).toHaveBeenCalledTimes(1);
+    expect(prisma.outbox.updateMany).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not record a stale failure after another publisher takes over the claim', async () => {
+    const { publisher, prisma, queue } = createHarness();
+    queue.add.mockRejectedValue(new Error('Redis unavailable'));
+    prisma.outbox.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 });
+
+    await expect(publisher.publishBatch()).resolves.toEqual({
+      published: 0,
+      failed: 0,
+    });
+
+    const claimAt = prisma.outbox.updateMany.mock.calls[0]?.[0].data.lockedAt;
+    expect(prisma.outbox.updateMany).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: {
+          id: 'outbox-id',
+          status: OutboxStatus.PROCESSING,
+          lockedAt: claimAt,
+        },
+      }),
+    );
   });
 });

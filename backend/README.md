@@ -61,6 +61,20 @@ checking its status.
 Write each domain change and its `Outbox` row in one
 database transaction. Outbox delivery is at-least-once, so consumers should
 deduplicate by outbox ID; arbitrary external side effects are not exactly-once.
+Before rolling the backend back to a release without the task outbox publisher,
+keep a publisher-capable instance running until all `task.execution.dispatch`
+outbox rows are `PUBLISHED`. Verify this with:
+
+```sql
+SELECT count(*)
+FROM "Outbox"
+WHERE "eventType" = 'task.execution.dispatch'
+  AND "status" <> 'PUBLISHED';
+```
+
+Do not remove the last publisher-capable instance while this count is nonzero:
+an older scheduler only selects `READY` tasks and cannot resume queued tasks
+whose outbox records have not reached BullMQ.
 `npm run build` generates the Prisma Client automatically. Add models to the
 Prisma schema and generate a new migration before applying schema changes.
 
