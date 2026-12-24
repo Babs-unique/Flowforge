@@ -16,6 +16,8 @@ describe('environment configuration', () => {
     ).toMatchObject({
       NODE_ENV: 'development',
       PORT: 4000,
+      SCHEDULER_POLL_INTERVAL_MS: 5000,
+      SCHEDULER_BATCH_SIZE: 100,
       JWT_ACCESS_TOKEN_EXPIRATION: 900,
       JWT_REFRESH_TOKEN_EXPIRATION: 2_592_000,
     });
