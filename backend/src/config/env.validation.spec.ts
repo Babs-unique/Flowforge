@@ -1,4 +1,9 @@
-import { environmentSchema, validateEnvironment } from './env.validation.js';
+import {
+  environmentSchema,
+  validateEnvironment,
+  validateWorkerEnvironment,
+  workerEnvironmentSchema,
+} from './env.validation.js';
 
 describe('environment configuration', () => {
   const validEnvironment = {
@@ -82,6 +87,23 @@ describe('environment configuration', () => {
         JWT_ACCESS_TOKEN_EXPIRATION: '15 minutes',
         JWT_REFRESH_TOKEN_EXPIRATION: '7d',
       }).success,
+    ).toBe(false);
+  });
+
+  it('validates only Redis settings for the independent worker process', () => {
+    expect(
+      validateWorkerEnvironment({
+        REDIS_HOST: 'redis.internal',
+        REDIS_PORT: '6380',
+        REDIS_PASSWORD: 'secret',
+      }),
+    ).toEqual({
+      REDIS_HOST: 'redis.internal',
+      REDIS_PORT: 6380,
+      REDIS_PASSWORD: 'secret',
+    });
+    expect(
+      workerEnvironmentSchema.safeParse({ REDIS_PORT: 'invalid' }).success,
     ).toBe(false);
   });
 });
