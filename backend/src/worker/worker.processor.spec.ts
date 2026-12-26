@@ -50,7 +50,15 @@ describe('validateTaskExecutionJob', () => {
 describe('WorkerProcessor', () => {
   it('claims a valid task execution before continuing processing', async () => {
     const taskExecutions = {
-      claim: vi.fn().mockResolvedValue({ claimed: true }),
+      claim: vi.fn().mockResolvedValue({
+        claimed: true,
+        attempt: {
+          id: 'attempt-id',
+          attemptNumber: 2,
+          status: 'RUNNING',
+          startedAt: new Date(),
+        },
+      }),
     };
     const processor = new WorkerProcessor(taskExecutions as never);
 

@@ -62,6 +62,8 @@ export class WorkerProcessor extends WorkerHost {
       return;
     }
 
-    this.logger.log(`Claimed task execution ${taskExecutionId}`);
+    this.logger.log(
+      `Claimed task execution ${taskExecutionId} as attempt ${claim.attempt.attemptNumber}`,
+    );
   }
 }

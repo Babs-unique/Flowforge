@@ -1,30 +1,64 @@
 import {
+  TaskAttemptStatus,
   TaskExecutionStatus,
   WorkflowExecutionStatus,
 } from '../generated/prisma/client.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { TaskExecutionService } from './task-execution.service.js';
 
-function createService(claimCount = 1) {
-  const prisma = {
+function createService(
+  options: {
+    claimCounts?: number[];
+    attemptCount?: number;
+  } = {},
+) {
+  const transaction = {
     taskExecution: {
-      updateMany: vi.fn().mockResolvedValue({ count: claimCount }),
+      updateMany: vi.fn().mockImplementation(async () => ({
+        count: options.claimCounts?.shift() ?? 1,
+      })),
+      findUniqueOrThrow: vi.fn().mockResolvedValue({
+        attemptCount: (options.attemptCount ?? 0) + 1,
+      }),
     },
+    taskAttempt: {
+      create: vi.fn().mockImplementation(async ({ data }) => ({
+        id: `attempt-${data.attemptNumber}`,
+        attemptNumber: data.attemptNumber,
+        status: data.status,
+        startedAt: data.startedAt,
+      })),
+    },
+  };
+  const prisma = {
+    $transaction: vi.fn(
+      async <T>(callback: (client: typeof transaction) => Promise<T>) =>
+        callback(transaction),
+    ),
   };
   return {
     service: new TaskExecutionService(prisma as unknown as PrismaService),
     prisma,
+    transaction,
   };
 }
 
 describe('TaskExecutionService', () => {
-  it('claims only QUEUED tasks for a RUNNING workflow and marks them RUNNING', async () => {
-    const { service, prisma } = createService(1);
+  it('atomically claims a queued task and creates the next running attempt', async () => {
+    const { service, prisma, transaction } = createService({ attemptCount: 4 });
 
-    await expect(service.claim('task-execution-id')).resolves.toEqual({
+    await expect(service.claim('task-execution-id')).resolves.toMatchObject({
       claimed: true,
+      attempt: {
+        id: 'attempt-5',
+        attemptNumber: 5,
+        status: TaskAttemptStatus.RUNNING,
+        startedAt: expect.any(Date),
+      },
     });
-    expect(prisma.taskExecution.updateMany).toHaveBeenCalledWith({
+
+    expect(prisma.$transaction).toHaveBeenCalledOnce();
+    expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'task-execution-id',
         status: TaskExecutionStatus.QUEUED,
@@ -35,33 +69,50 @@ describe('TaskExecutionService', () => {
       data: {
         status: TaskExecutionStatus.RUNNING,
         startedAt: expect.any(Date),
+        attemptCount: { increment: 1 },
+      },
+    });
+    expect(transaction.taskExecution.findUniqueOrThrow).toHaveBeenCalledWith({
+      where: { id: 'task-execution-id' },
+      select: { attemptCount: true },
+    });
+    expect(transaction.taskAttempt.create).toHaveBeenCalledWith({
+      data: {
+        taskExecutionId: 'task-execution-id',
+        attemptNumber: 5,
+        status: TaskAttemptStatus.RUNNING,
+        startedAt: expect.any(Date),
+      },
+      select: {
+        id: true,
+        attemptNumber: true,
+        status: true,
+        startedAt: true,
       },
     });
   });
 
-  it('returns an unsuccessful result when a duplicate delivery loses the atomic claim', async () => {
-    const { service, prisma } = createService(0);
+  it('does not create an attempt or increment the count after a duplicate delivery loses the claim', async () => {
+    const { service, transaction } = createService({ claimCounts: [0] });
 
     await expect(service.claim('task-execution-id')).resolves.toEqual({
       claimed: false,
       reason: 'task-not-claimable',
     });
-    expect(prisma.taskExecution.updateMany).toHaveBeenCalledOnce();
+
+    expect(transaction.taskExecution.findUniqueOrThrow).not.toHaveBeenCalled();
+    expect(transaction.taskAttempt.create).not.toHaveBeenCalled();
   });
 
-  it('does not claim an already-running task', async () => {
-    const { service, prisma } = createService(0);
+  it('does not create an attempt when the task is already running', async () => {
+    const { service, transaction } = createService({ claimCounts: [0] });
 
-    await expect(service.claim('already-running-task')).resolves.toMatchObject({
+    await expect(service.claim('already-running-task')).resolves.toEqual({
       claimed: false,
+      reason: 'task-not-claimable',
     });
-    expect(prisma.taskExecution.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          status: TaskExecutionStatus.QUEUED,
-        }),
-      }),
-    );
+
+    expect(transaction.taskAttempt.create).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -70,37 +121,38 @@ describe('TaskExecutionService', () => {
     TaskExecutionStatus.COMPLETED,
     TaskExecutionStatus.FAILED,
     TaskExecutionStatus.CANCELLED,
-  ])('does not claim a task in %s state', async () => {
-    const { service, prisma } = createService(0);
+  ])('does not create an attempt from %s state', async () => {
+    const { service, transaction } = createService({ claimCounts: [0] });
 
     await expect(service.claim('task-execution-id')).resolves.toMatchObject({
       claimed: false,
     });
-    expect(prisma.taskExecution.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          status: TaskExecutionStatus.QUEUED,
-        }),
-      }),
-    );
+    expect(transaction.taskAttempt.create).not.toHaveBeenCalled();
   });
 
-  it('does not claim a task whose workflow is not running', async () => {
-    const { service, prisma } = createService(0);
-
-    await expect(service.claim('task-execution-id')).resolves.toMatchObject({
-      claimed: false,
+  it('allows only the transaction whose conditional update wins to create an attempt', async () => {
+    const { service, transaction, prisma } = createService({
+      claimCounts: [1, 0],
+      attemptCount: 1,
     });
-    expect(prisma.taskExecution.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          id: 'task-execution-id',
-          status: TaskExecutionStatus.QUEUED,
-          workflowExecution: {
-            is: { status: WorkflowExecutionStatus.RUNNING },
-          },
-        },
-      }),
-    );
+
+    const results = await Promise.all([
+      service.claim('task-execution-id'),
+      service.claim('task-execution-id'),
+    ]);
+
+    expect(results.filter((result) => result.claimed)).toHaveLength(1);
+    expect(results.filter((result) => !result.claimed)).toHaveLength(1);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(transaction.taskAttempt.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('rolls back the claim if attempt creation fails', async () => {
+    const { service, transaction } = createService({ attemptCount: 1 });
+    const failure = new Error('attempt insert failed');
+    transaction.taskAttempt.create.mockRejectedValue(failure);
+
+    await expect(service.claim('task-execution-id')).rejects.toBe(failure);
+    expect(transaction.taskExecution.updateMany).toHaveBeenCalledOnce();
   });
 });

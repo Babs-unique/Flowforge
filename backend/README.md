@@ -97,7 +97,8 @@ Prisma schema and generate a new migration before applying schema changes.
 Run the BullMQ consumer independently from the API with `npm run start:worker`
 or use `npm run start:worker:dev` during development. The worker only requires
 the PostgreSQL and Redis connection settings. It atomically claims queued task
-executions, but does not create task attempts or execute task handlers yet.
+executions and creates a running task attempt in the same transaction. Handler
+execution and retry behavior are not implemented yet.
 
 ## Authentication configuration
 
