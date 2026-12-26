@@ -48,16 +48,34 @@ describe('validateTaskExecutionJob', () => {
 });
 
 describe('WorkerProcessor', () => {
-  it('consumes and validates a supported task execution job', async () => {
-    const processor = new WorkerProcessor();
+  it('claims a valid task execution before continuing processing', async () => {
+    const taskExecutions = {
+      claim: vi.fn().mockResolvedValue({ claimed: true }),
+    };
+    const processor = new WorkerProcessor(taskExecutions as never);
 
     await expect(
       processor.process(job(TASK_EXECUTION_JOB, { taskExecutionId }) as Job),
     ).resolves.toBeUndefined();
+    expect(taskExecutions.claim).toHaveBeenCalledWith(taskExecutionId);
+  });
+
+  it('safely ignores a task execution that could not be claimed', async () => {
+    const taskExecutions = {
+      claim: vi
+        .fn()
+        .mockResolvedValue({ claimed: false, reason: 'task-not-claimable' }),
+    };
+    const processor = new WorkerProcessor(taskExecutions as never);
+
+    await expect(
+      processor.process(job(TASK_EXECUTION_JOB, { taskExecutionId }) as Job),
+    ).resolves.toBeUndefined();
+    expect(taskExecutions.claim).toHaveBeenCalledWith(taskExecutionId);
   });
 
   it('rejects malformed jobs so BullMQ records processing failure', async () => {
-    const processor = new WorkerProcessor();
+    const processor = new WorkerProcessor({ claim: vi.fn() } as never);
 
     await expect(
       processor.process(job('other-job', {}) as Job),

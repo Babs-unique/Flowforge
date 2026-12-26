@@ -90,20 +90,27 @@ describe('environment configuration', () => {
     ).toBe(false);
   });
 
-  it('validates only Redis settings for the independent worker process', () => {
+  it('validates database and Redis settings for the independent worker process', () => {
     expect(
       validateWorkerEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/flowforge',
         REDIS_HOST: 'redis.internal',
         REDIS_PORT: '6380',
         REDIS_PASSWORD: 'secret',
       }),
     ).toEqual({
+      DATABASE_URL: 'postgresql://user:password@localhost:5432/flowforge',
       REDIS_HOST: 'redis.internal',
       REDIS_PORT: 6380,
       REDIS_PASSWORD: 'secret',
     });
     expect(
       workerEnvironmentSchema.safeParse({ REDIS_PORT: 'invalid' }).success,
+    ).toBe(false);
+    expect(
+      workerEnvironmentSchema.safeParse({
+        DATABASE_URL: 'https://localhost/database',
+      }).success,
     ).toBe(false);
   });
 });

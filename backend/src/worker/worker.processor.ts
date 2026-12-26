@@ -5,6 +5,7 @@ import {
   TASK_EXECUTION_JOB,
   TASK_EXECUTION_QUEUE,
 } from '../scheduler/scheduler.constants.js';
+import { TaskExecutionService } from './task-execution.service.js';
 
 export interface TaskExecutionJobPayload {
   taskExecutionId: string;
@@ -47,8 +48,20 @@ export function validateTaskExecutionJob(
 export class WorkerProcessor extends WorkerHost {
   private readonly logger = new Logger(WorkerProcessor.name);
 
+  constructor(private readonly taskExecutions: TaskExecutionService) {
+    super();
+  }
+
   async process(job: Job): Promise<void> {
     const { taskExecutionId } = validateTaskExecutionJob(job);
-    this.logger.log(`Consumed task execution job for ${taskExecutionId}`);
+    const claim = await this.taskExecutions.claim(taskExecutionId);
+    if (!claim.claimed) {
+      this.logger.warn(
+        `Ignored task execution ${taskExecutionId}: ${claim.reason}`,
+      );
+      return;
+    }
+
+    this.logger.log(`Claimed task execution ${taskExecutionId}`);
   }
 }

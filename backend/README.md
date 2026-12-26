@@ -96,9 +96,8 @@ Prisma schema and generate a new migration before applying schema changes.
 
 Run the BullMQ consumer independently from the API with `npm run start:worker`
 or use `npm run start:worker:dev` during development. The worker only requires
-the Redis connection settings. This Phase 5.2 consumer only validates and logs
-jobs; it does not execute tasks or change database state. Use it only with
-disposable jobs until the execution-capable processor is implemented.
+the PostgreSQL and Redis connection settings. It atomically claims queued task
+executions, but does not create task attempts or execute task handlers yet.
 
 ## Authentication configuration
 

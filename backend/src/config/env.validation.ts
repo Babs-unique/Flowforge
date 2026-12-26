@@ -146,6 +146,13 @@ export const environmentSchema = z
   });
 
 export const workerEnvironmentSchema = z.object({
+  DATABASE_URL: z
+    .string()
+    .url()
+    .refine(
+      (value) => ['postgres:', 'postgresql:'].includes(new URL(value).protocol),
+      { message: 'must be a valid PostgreSQL connection URL' },
+    ),
   REDIS_HOST: z.string().min(1).optional(),
   REDIS_PORT: optionalPort,
   REDIS_PASSWORD: z.string().min(1).optional(),
