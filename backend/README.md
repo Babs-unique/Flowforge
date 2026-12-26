@@ -78,6 +78,13 @@ whose outbox records have not reached BullMQ.
 `npm run build` generates the Prisma Client automatically. Add models to the
 Prisma schema and generate a new migration before applying schema changes.
 
+## Worker process
+
+Run the BullMQ consumer independently from the API with `npm run start:worker`
+or use `npm run start:worker:dev` during development. The worker only requires
+the Redis connection settings; task execution and database state transitions
+are not implemented yet.
+
 ## Authentication configuration
 
 The browser auth routes require distinct `JWT_ACCESS_SECRET` and

@@ -145,8 +145,20 @@ export const environmentSchema = z
     }
   });
 
+export const workerEnvironmentSchema = z.object({
+  REDIS_HOST: z.string().min(1).optional(),
+  REDIS_PORT: optionalPort,
+  REDIS_PASSWORD: z.string().min(1).optional(),
+});
+
 export function validateEnvironment(environment: Record<string, unknown>) {
   return environmentSchema.parse(environment);
+}
+
+export function validateWorkerEnvironment(
+  environment: Record<string, unknown>,
+) {
+  return workerEnvironmentSchema.parse(environment);
 }
 
 function parseDurationSeconds(value: string): number {

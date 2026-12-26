@@ -10,6 +10,7 @@ import { AppService } from './app.service.js';
 import { AuthModule } from './auth/auth.module.js';
 import { TrustedOriginGuard } from './auth/guards/trusted-origin.guard.js';
 import { validateEnvironment } from './config/env.validation.js';
+import { createBullMqOptions } from './config/bullmq.config.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { OrganizationsModule } from './organizations/organizations.module.js';
 import { TasksModule } from './tasks/tasks.module.js';
@@ -32,13 +33,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     BullModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
-      useFactory: (config: ConfigService) => ({
-        connection: {
-          host: config.get<string>('REDIS_HOST'),
-          port: config.get<number>('REDIS_PORT'),
-          password: config.get<string>('REDIS_PASSWORD'),
-        },
-      }),
+      useFactory: createBullMqOptions,
     }),
     ObserveModule.forRootAsync({
       imports: [ConfigModule],
