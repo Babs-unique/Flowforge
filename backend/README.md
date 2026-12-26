@@ -63,18 +63,32 @@ database transaction. Outbox delivery is at-least-once, so consumers should
 deduplicate by outbox ID; arbitrary external side effects are not exactly-once.
 Before rolling the backend back to a release without the task outbox publisher,
 keep a publisher-capable instance running until all `task.execution.dispatch`
-outbox rows are `PUBLISHED`. Verify this with:
+outbox rows are `PUBLISHED`. This confirms transport handoff only; it does not
+mean a task ran. A rollback must also account for every `QUEUED` task.
+
+The Phase 5.2 worker validates and logs a job, then BullMQ marks that job
+completed while the database task remains `QUEUED`. Do not run this
+validation-only worker against a shared queue containing work that must execute.
+Before rolling back to a release without the outbox publisher, or recovering
+jobs consumed by this validation-only worker, stop all workers and
+scheduler/publisher processes. Find affected dispatches with:
 
 ```sql
-SELECT count(*)
-FROM "Outbox"
-WHERE "eventType" = 'task.execution.dispatch'
-  AND "status" <> 'PUBLISHED';
+SELECT DISTINCT task."id" AS "taskExecutionId", outbox."id" AS "outboxId"
+FROM "TaskExecution" AS task
+JOIN "Outbox" AS outbox
+  ON outbox."aggregateType" = 'TaskExecution'
+ AND outbox."aggregateId" = task."id"
+WHERE task."status" = 'QUEUED'
+  AND outbox."eventType" = 'task.execution.dispatch';
 ```
 
-Do not remove the last publisher-capable instance while this count is nonzero:
-an older scheduler only selects `READY` tasks and cannot resume queued tasks
-whose outbox records have not reached BullMQ.
+With all consumers stopped, remove each affected BullMQ job by both its
+`outboxId` (current publisher) and `taskExecutionId` (older publisher), ignoring
+IDs that do not exist. Then set those task execution rows from `QUEUED` to
+`READY` and update `updatedAt` to the current time. Start the scheduler again;
+it will claim the tasks and create fresh outbox records. Do not start an
+execution-capable worker until it has the atomic `QUEUED` to `RUNNING` claim.
 `npm run build` generates the Prisma Client automatically. Add models to the
 Prisma schema and generate a new migration before applying schema changes.
 
@@ -82,8 +96,9 @@ Prisma schema and generate a new migration before applying schema changes.
 
 Run the BullMQ consumer independently from the API with `npm run start:worker`
 or use `npm run start:worker:dev` during development. The worker only requires
-the Redis connection settings; task execution and database state transitions
-are not implemented yet.
+the Redis connection settings. This Phase 5.2 consumer only validates and logs
+jobs; it does not execute tasks or change database state. Use it only with
+disposable jobs until the execution-capable processor is implemented.
 
 ## Authentication configuration
 

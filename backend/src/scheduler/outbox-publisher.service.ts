@@ -110,7 +110,7 @@ export class OutboxPublisherService {
         await this.queue.add(
           TASK_EXECUTION_JOB,
           { taskExecutionId },
-          { jobId: taskExecutionId },
+          { jobId: candidate.id },
         );
         const acknowledgement = await this.prisma.outbox.updateMany({
           where: {

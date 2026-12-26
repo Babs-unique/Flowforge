@@ -76,7 +76,7 @@ describe('OutboxPublisherService', () => {
     expect(queue.add).toHaveBeenCalledWith(
       'execute-task',
       { taskExecutionId: 'task-execution-id' },
-      { jobId: 'task-execution-id' },
+      { jobId: 'outbox-id' },
     );
     expect(prisma.outbox.updateMany).toHaveBeenNthCalledWith(2, {
       where: {

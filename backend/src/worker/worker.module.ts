@@ -4,6 +4,8 @@ import { BullModule } from '@nestjs/bullmq';
 import { createBullMqOptions } from '../config/bullmq.config.js';
 import { validateWorkerEnvironment } from '../config/env.validation.js';
 import { TASK_EXECUTION_QUEUE } from '../scheduler/scheduler.constants.js';
+import { ExampleTaskHandler } from './example-task.handler.js';
+import { TaskHandlerRegistry } from './task-handler-registry.service.js';
 import { WorkerProcessor } from './worker.processor.js';
 
 @Module({
@@ -19,6 +21,19 @@ import { WorkerProcessor } from './worker.processor.js';
     }),
     BullModule.registerQueue({ name: TASK_EXECUTION_QUEUE }),
   ],
-  providers: [WorkerProcessor],
+  providers: [
+    WorkerProcessor,
+    ExampleTaskHandler,
+    {
+      provide: TaskHandlerRegistry,
+      inject: [ExampleTaskHandler],
+      useFactory: (exampleHandler: ExampleTaskHandler) => {
+        const registry = new TaskHandlerRegistry();
+        registry.register(exampleHandler);
+        return registry;
+      },
+    },
+  ],
+  exports: [TaskHandlerRegistry],
 })
 export class WorkerModule {}
