@@ -5,8 +5,8 @@ import {
   TaskExecutionStatus,
   WorkerStatus,
   WorkflowExecutionStatus,
-} from '../generated/prisma/client.js';
-import { PrismaService } from '../prisma/prisma.service.js';
+} from '../../generated/prisma/client.js';
+import { PrismaService } from '../../prisma/prisma.service.js';
 import {
   TaskLifecycleWriteConflictError,
   TaskHeartbeatError,
@@ -40,6 +40,8 @@ export class TaskExecutionService {
     taskExecutionId: string,
     workerId: string,
   ): Promise<TaskClaimResult> {
+    // Claim, worker registration, and attempt creation share one transaction so
+    // a task cannot become RUNNING without an identifiable active attempt.
     return this.prisma.$transaction(async (transaction) => {
       const startedAt = new Date();
       const result = await transaction.taskExecution.updateMany({
@@ -113,6 +115,8 @@ export class TaskExecutionService {
   ): Promise<boolean> {
     const lastHeartbeatAt = new Date();
 
+    // The attempt identity and both RUNNING states fence out late heartbeat
+    // writes after completion or a newer attempt becomes current.
     try {
       return await this.prisma.$transaction(async (transaction) => {
         const attemptUpdate = await transaction.taskAttempt.updateMany({
@@ -155,6 +159,8 @@ export class TaskExecutionService {
     const persistedResult = serializeTaskResult(result);
     const completedAt = new Date();
 
+    // Update the execution and its exact attempt atomically. If the second
+    // conditional update loses, the transaction rolls the first one back.
     try {
       return await this.prisma.$transaction(async (transaction) => {
         const taskUpdate = await transaction.taskExecution.updateMany({
@@ -204,6 +210,8 @@ export class TaskExecutionService {
     const persistedError = sanitizeTaskError(error);
     const completedAt = new Date();
 
+    // Failure uses the same guarded two-row transaction as completion so a
+    // late handler error cannot overwrite a finished task.
     try {
       return await this.prisma.$transaction(async (transaction) => {
         const taskUpdate = await transaction.taskExecution.updateMany({

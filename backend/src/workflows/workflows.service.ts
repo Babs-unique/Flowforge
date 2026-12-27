@@ -66,6 +66,8 @@ export class WorkflowsService {
     versionId: string,
     userId: string,
   ) {
+    // Lock the draft and its workflow before validating the task snapshot so
+    // mutations cannot slip between DAG validation and publication.
     return this.prisma.$transaction(async (transaction) => {
       await this.requireRole(transaction, organizationId, userId, EDIT_ROLES);
       await lockDraftWorkflowVersion(
@@ -123,6 +125,8 @@ export class WorkflowsService {
       }
 
       const publishedAt = new Date();
+      // The conditional transition protects against a stale publisher even
+      // after the row lock and keeps the publication event transactional.
       const update = await transaction.workflowVersion.updateMany({
         where: {
           id: versionId,

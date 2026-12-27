@@ -128,6 +128,9 @@ export class AuthService {
     const currentTokenHash = hashRefreshToken(refreshToken);
     const now = new Date();
 
+    // Rotate the stored token hash conditionally in one transaction. A
+    // concurrent reuse of the old token revokes the session instead of
+    // allowing both requests to create valid refresh chains.
     const result = await this.prisma.$transaction(async (transaction) => {
       const session = await transaction.authSession.findUnique({
         where: { id: claims.sid },

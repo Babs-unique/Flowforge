@@ -29,7 +29,9 @@
     "prisma:format": "npx prisma format",
     "prisma:migrate:deploy": "npx prisma migrate deploy",
     "prisma:migrate:reset": "npx prisma migrate reset",
-    "seed:manual": "tsx prisma/seed-manual.ts"
+    "seed:manual": "tsx prisma/seed-manual.ts",
+    "postman:build": "node postman/build-manual-collection.mjs",
+    "postman:validate": "node postman/validate-manual-collection.mjs"
   },
   "dependencies": {
     "@nestjs/bullmq": "^12.1.0",

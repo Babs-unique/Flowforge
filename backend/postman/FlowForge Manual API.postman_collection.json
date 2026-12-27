@@ -3014,6 +3014,8 @@
                   "pm.expect(data.workflowVersionId).to.eql(pm.collectionVariables.get(\"runVersion1Id\"));",
                   "pm.expect(data.taskExecutions.length).to.eql(2);",
                   "pm.expect(data.taskExecutions.every((item) => item.workflowVersionId === data.workflowVersionId)).to.eql(true);",
+                  "pm.expect(data.status).to.eql(\"PENDING\");",
+                  "pm.expect(data.taskExecutions.every((item) => item.status === \"BLOCKED\" && item.attemptCount === 0)).to.eql(true);",
                   "",
                   "});",
                   "})();"
@@ -3168,6 +3170,9 @@
                   "pm.collectionVariables.set(\"runExecution2Id\", data.id);",
                   "pm.expect(data.workflowVersionId).to.eql(pm.collectionVariables.get(\"runVersion2Id\"));",
                   "pm.expect(data.taskExecutions.every((item) => item.workflowVersionId === data.workflowVersionId)).to.eql(true);",
+                  "pm.expect(data.taskExecutions.length).to.eql(2);",
+                  "pm.expect(data.status).to.eql(\"PENDING\");",
+                  "pm.expect(data.taskExecutions.every((item) => item.status === \"BLOCKED\" && item.attemptCount === 0)).to.eql(true);",
                   "",
                   "});",
                   "})();"

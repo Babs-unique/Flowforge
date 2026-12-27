@@ -1,5 +1,6 @@
 import type { Job } from 'bullmq';
-import { TASK_EXECUTION_JOB } from '../scheduler/scheduler.constants.js';
+import { TASK_EXECUTION_JOB } from '../../scheduler/scheduler.constants.js';
+import { TaskResultSerializationError } from '../execution/task-execution.errors.js';
 import {
   validateTaskExecutionJob,
   WorkerProcessor,
@@ -195,8 +196,6 @@ describe('WorkerProcessor', () => {
       handlers,
     );
 
-    const { TaskResultSerializationError } =
-      await import('./task-execution.errors.js');
     taskExecutions.complete.mockRejectedValueOnce(
       new TaskResultSerializationError(),
     );

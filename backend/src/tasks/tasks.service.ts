@@ -35,6 +35,8 @@ export class TasksService {
     dto: CreateTaskDto,
   ) {
     try {
+      // Every definition mutation checks and locks the exact draft version in
+      // the same transaction as the write to preserve published snapshots.
       return await this.prisma.$transaction(async (transaction) => {
         await this.requireRole(transaction, organizationId, userId);
         await lockDraftWorkflowVersion(
@@ -339,6 +341,8 @@ export class TasksService {
     dto: UpdateTaskDependencyDto,
   ) {
     try {
+      // Dependency edits take the same version lock as task edits so publish
+      // cannot validate a DAG while one of its edges is changing.
       return await this.prisma.$transaction(async (transaction) => {
         await this.requireRole(transaction, organizationId, userId);
         await lockDraftWorkflowVersion(

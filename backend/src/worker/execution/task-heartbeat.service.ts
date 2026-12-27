@@ -1,9 +1,7 @@
 import { Injectable, OnApplicationShutdown } from '@nestjs/common';
 import { TaskHeartbeatError } from './task-execution.errors.js';
-import {
-  TaskAttemptReference,
-  TaskExecutionService,
-} from './task-execution.service.js';
+import type { TaskAttemptReference } from './task-execution.service.js';
+import { TaskExecutionService } from './task-execution.service.js';
 
 export const TASK_HEARTBEAT_INTERVAL_MS = 10_000;
 
@@ -45,6 +43,8 @@ export class TaskHeartbeatSession {
   }
 
   private scheduleNext(): void {
+    // Schedule the next tick only after the current write settles, preventing
+    // overlapping database updates when PostgreSQL is slow.
     if (!this.active) return;
     this.timer = setTimeout(() => {
       this.inFlight = this.sendHeartbeat();
@@ -93,6 +93,8 @@ export class TaskHeartbeatService implements OnApplicationShutdown {
   }
 
   async onApplicationShutdown(): Promise<void> {
+    // BullMQ drains active jobs during module destruction. Cleanup here lets
+    // those jobs keep heartbeating until their processor calls stop itself.
     await Promise.all([...this.sessions].map((session) => session.stop()));
   }
 }

@@ -1,5 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 
+// This source is the canonical collection: requests capture variables as they
+// create resources, so keep its folders and requests in runner order.
 const collectionPath = 'postman/FlowForge Manual API.postman_collection.json';
 const ok = (status, assertions = '') => `
 pm.test("HTTP ${status}", () => pm.response.to.have.status(${status}));
@@ -77,6 +79,8 @@ const request = (
         ],
       }),
 });
+// Bypass Postman's cookie jar so auth rejection checks cannot inherit a valid
+// cookie from a previous request in the sequential run.
 const noCookieRequest = (
   name,
   method,
@@ -1143,6 +1147,8 @@ pm.collectionVariables.set("runExecution1Id", data.id);
 pm.expect(data.workflowVersionId).to.eql(pm.collectionVariables.get("runVersion1Id"));
 pm.expect(data.taskExecutions.length).to.eql(2);
 pm.expect(data.taskExecutions.every((item) => item.workflowVersionId === data.workflowVersionId)).to.eql(true);
+pm.expect(data.status).to.eql("PENDING");
+pm.expect(data.taskExecutions.every((item) => item.status === "BLOCKED" && item.attemptCount === 0)).to.eql(true);
 `),
           ),
         },
@@ -1207,6 +1213,9 @@ pm.expect(data.dependencies).to.have.length(1);
 pm.collectionVariables.set("runExecution2Id", data.id);
 pm.expect(data.workflowVersionId).to.eql(pm.collectionVariables.get("runVersion2Id"));
 pm.expect(data.taskExecutions.every((item) => item.workflowVersionId === data.workflowVersionId)).to.eql(true);
+pm.expect(data.taskExecutions.length).to.eql(2);
+pm.expect(data.status).to.eql("PENDING");
+pm.expect(data.taskExecutions.every((item) => item.status === "BLOCKED" && item.attemptCount === 0)).to.eql(true);
 `),
           ),
         },

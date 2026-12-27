@@ -145,6 +145,8 @@ export const environmentSchema = z
     }
   });
 
+// Keep worker-only configuration independent from API secrets while validating
+// the process identity and bounded shutdown-drain period at startup.
 export const workerEnvironmentSchema = z.object({
   WORKER_ID: z.string().trim().min(1).max(128).optional(),
   WORKER_SHUTDOWN_GRACE_PERIOD_MS: z.coerce

@@ -21,6 +21,8 @@ export class ExecutionsService {
     userId: string,
     dto: CreateExecutionDto,
   ) {
+    // Version selection, execution creation, task snapshots, and the creation
+    // event commit together so each accepted request is durably schedulable.
     return this.prisma.$transaction(async (transaction) => {
       const membership = await transaction.organizationMember.findUnique({
         where: { userId_organizationId: { userId, organizationId } },
@@ -49,6 +51,8 @@ export class ExecutionsService {
         );
       }
 
+      // Pin to the latest published version inside this transaction; clients
+      // cannot select a draft or race a concurrent publication.
       const version = await transaction.workflowVersion.findFirst({
         where: {
           workflowId,

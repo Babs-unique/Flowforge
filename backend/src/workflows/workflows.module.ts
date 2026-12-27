@@ -7,6 +7,8 @@ import { PrismaModule } from '../prisma/prisma.module.js';
 import { WorkflowsController } from './workflows.controller.js';
 import { WorkflowsService } from './workflows.service.js';
 
+// Workflow routes manage metadata and version lifecycle; task definitions live
+// in TasksModule and are serialized through the same version locks.
 @Module({
   imports: [
     JwtModule.register({}),

@@ -22,6 +22,8 @@ import { DependencyModule } from './dependency/dependency.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
+// This module is the API composition root: shared infrastructure is configured
+// once here, while each domain module owns its routes and services.
 @Module({
   imports: [
     ConfigModule.forRoot({

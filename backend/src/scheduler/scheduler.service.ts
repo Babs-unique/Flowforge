@@ -187,6 +187,8 @@ export class SchedulerService {
   }
 
   async claimTaskForDispatch(taskExecutionId: string): Promise<boolean> {
+    // Dependency evaluation, READY -> QUEUED, and outbox creation commit as
+    // one unit; the publisher only sees durable dispatch decisions.
     return this.prisma.$transaction(async (transaction) => {
       const taskExecution = await transaction.taskExecution.findUnique({
         where: { id: taskExecutionId },

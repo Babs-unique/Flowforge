@@ -77,6 +77,8 @@ export class OutboxPublisherService {
       const claimStaleBefore = new Date(
         claimAt.getTime() - OUTBOX_LOCK_TIMEOUT_MS,
       );
+      // A per-record timestamp is the claim token used by both acknowledgement
+      // paths, so an expired claimant cannot overwrite a newer publisher.
       const claimWhere: Prisma.OutboxWhereInput =
         candidate.status === OutboxStatus.PROCESSING
           ? {

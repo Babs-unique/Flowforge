@@ -27,6 +27,8 @@ export class SchedulerLoopService {
   @Cron(CronExpression.EVERY_SECOND, { name: 'flowforge-scheduler-loop' })
   async poll(): Promise<void> {
     const now = Date.now();
+    // Cron wakes frequently, but these guards enforce the configured interval
+    // and ensure a slow cycle cannot overlap the next one.
     if (this.polling || now - this.lastCycleStartedAt < this.intervalMs) return;
 
     this.polling = true;
@@ -42,6 +44,8 @@ export class SchedulerLoopService {
   }
 
   private async initializePendingExecutions(): Promise<void> {
+    // Cursor through bounded pages and wrap around after the last page so a
+    // busy queue cannot starve executions beyond the current batch.
     let executions = await this.prisma.workflowExecution.findMany({
       where: {
         status: WorkflowExecutionStatus.PENDING,

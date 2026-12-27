@@ -36,6 +36,8 @@ export class WorkerShutdownService
     this.logger.log(
       `Worker is draining active jobs (grace period: ${this.gracePeriodMs}ms)`,
     );
+    // Nest BullMQ closes the worker in this phase and waits for active jobs;
+    // this timer bounds that drain without force-marking an unfinished task.
     this.timeout = setTimeout(() => {
       this.logger.error(
         `Worker shutdown exceeded its ${this.gracePeriodMs}ms grace period`,

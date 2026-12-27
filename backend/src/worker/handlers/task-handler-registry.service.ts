@@ -10,6 +10,7 @@ export class TaskHandlerRegistry {
   private readonly handlers = new Map<string, TaskHandler>();
 
   register(handler: TaskHandler): void {
+    // Fail at startup instead of silently replacing a handler implementation.
     if (this.handlers.has(handler.handlerKey)) {
       throw new DuplicateTaskHandlerError(handler.handlerKey);
     }

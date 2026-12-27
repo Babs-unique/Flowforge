@@ -2,8 +2,8 @@ import {
   TaskAttemptStatus,
   TaskExecutionStatus,
   WorkflowExecutionStatus,
-} from '../generated/prisma/client.js';
-import type { PrismaService } from '../prisma/prisma.service.js';
+} from '../../generated/prisma/client.js';
+import type { PrismaService } from '../../prisma/prisma.service.js';
 import { TaskResultSerializationError } from './task-execution.errors.js';
 import { TaskExecutionService } from './task-execution.service.js';
 

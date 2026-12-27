@@ -164,6 +164,8 @@ export class OrganizationsService {
     userId: string,
     role: OrganizationRole,
   ) {
+    // Owner-count checks and the membership write need one serializable view
+    // so simultaneous role changes cannot remove the final owner.
     return this.runSerializable(async (transaction) => {
       const actor = await this.requireMembership(
         organizationId,
@@ -235,6 +237,8 @@ export class OrganizationsService {
   }
 
   async removeMember(organizationId: string, memberId: string, userId: string) {
+    // Keep the final-owner invariant in the same serializable transaction as
+    // the delete to make competing removals safe.
     return this.runSerializable(async (transaction) => {
       const actor = await this.requireMembership(
         organizationId,
@@ -330,6 +334,8 @@ export class OrganizationsService {
   private async runSerializable<T>(
     operation: (transaction: Prisma.TransactionClient) => Promise<T>,
   ): Promise<T> {
+    // Retry serialization conflicts only; preserve business-rule exceptions and
+    // unrelated database failures for the caller.
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         return await this.prisma.$transaction(operation, {

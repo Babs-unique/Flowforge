@@ -4,14 +4,14 @@ import type { Job } from 'bullmq';
 import {
   TASK_EXECUTION_JOB,
   TASK_EXECUTION_QUEUE,
-} from '../scheduler/scheduler.constants.js';
-import { TaskHandlerRegistry } from './task-handler-registry.service.js';
+} from '../../scheduler/scheduler.constants.js';
+import { TaskHandlerRegistry } from '../handlers/task-handler-registry.service.js';
 import {
   TaskExecutionPersistenceError,
   TaskResultSerializationError,
-} from './task-execution.errors.js';
-import { TaskHeartbeatService } from './task-heartbeat.service.js';
-import { TaskExecutionService } from './task-execution.service.js';
+} from '../execution/task-execution.errors.js';
+import { TaskHeartbeatService } from '../execution/task-heartbeat.service.js';
+import { TaskExecutionService } from '../execution/task-execution.service.js';
 import { WorkerIdentityService } from './worker-identity.service.js';
 
 export interface TaskExecutionJobPayload {
@@ -87,6 +87,8 @@ export class WorkerProcessor extends WorkerHost {
       this.workerIdentity.workerId,
     );
     try {
+      // Keep handler failures separate from persistence failures: handler
+      // errors become task outcomes, while database errors remain BullMQ errors.
       let result: unknown;
       let handlerFailed = false;
       let handlerError: unknown;

@@ -6,6 +6,8 @@ import { TransformInterceptor } from './transform/transform.interceptor.js';
 import { AppModule, ObserveInstrument } from './app.module.js';
 
 async function bootstrap() {
+  // Configure cross-cutting HTTP behavior before binding the listener so every
+  // route uses the same cookie, CORS, response, and DTO validation policies.
   const app = await NestFactory.create(AppModule, {
     instrument: ObserveInstrument,
   });
