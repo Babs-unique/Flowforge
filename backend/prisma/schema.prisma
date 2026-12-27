@@ -244,6 +244,7 @@ model TaskAttempt {
   status          TaskAttemptStatus @default(RUNNING)
   workerId        String?           @db.VarChar(128)
   startedAt       DateTime          @default(now()) @db.Timestamptz(6)
+  lastHeartbeatAt DateTime?         @db.Timestamptz(6)
   completedAt     DateTime?         @db.Timestamptz(6)
   error           Json?             @db.JsonB
   result          Json?             @db.JsonB

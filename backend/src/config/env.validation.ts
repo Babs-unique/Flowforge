@@ -146,6 +146,13 @@ export const environmentSchema = z
   });
 
 export const workerEnvironmentSchema = z.object({
+  WORKER_ID: z.string().trim().min(1).max(128).optional(),
+  WORKER_SHUTDOWN_GRACE_PERIOD_MS: z.coerce
+    .number()
+    .int()
+    .min(1_000)
+    .max(300_000)
+    .default(30_000),
   DATABASE_URL: z
     .string()
     .url()

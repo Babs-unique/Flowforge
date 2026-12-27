@@ -5,7 +5,14 @@ import {
   TASK_EXECUTION_JOB,
   TASK_EXECUTION_QUEUE,
 } from '../scheduler/scheduler.constants.js';
+import { TaskHandlerRegistry } from './task-handler-registry.service.js';
+import {
+  TaskExecutionPersistenceError,
+  TaskResultSerializationError,
+} from './task-execution.errors.js';
+import { TaskHeartbeatService } from './task-heartbeat.service.js';
 import { TaskExecutionService } from './task-execution.service.js';
+import { WorkerIdentityService } from './worker-identity.service.js';
 
 export interface TaskExecutionJobPayload {
   taskExecutionId: string;
@@ -48,13 +55,21 @@ export function validateTaskExecutionJob(
 export class WorkerProcessor extends WorkerHost {
   private readonly logger = new Logger(WorkerProcessor.name);
 
-  constructor(private readonly taskExecutions: TaskExecutionService) {
+  constructor(
+    private readonly taskExecutions: TaskExecutionService,
+    private readonly handlers: TaskHandlerRegistry,
+    private readonly heartbeats: TaskHeartbeatService,
+    private readonly workerIdentity: WorkerIdentityService,
+  ) {
     super();
   }
 
   async process(job: Job): Promise<void> {
     const { taskExecutionId } = validateTaskExecutionJob(job);
-    const claim = await this.taskExecutions.claim(taskExecutionId);
+    const claim = await this.taskExecutions.claim(
+      taskExecutionId,
+      this.workerIdentity.workerId,
+    );
     if (!claim.claimed) {
       this.logger.warn(
         `Ignored task execution ${taskExecutionId}: ${claim.reason}`,
@@ -65,5 +80,85 @@ export class WorkerProcessor extends WorkerHost {
     this.logger.log(
       `Claimed task execution ${taskExecutionId} as attempt ${claim.attempt.attemptNumber}`,
     );
+
+    const heartbeat = this.heartbeats.start(
+      taskExecutionId,
+      claim.attempt,
+      this.workerIdentity.workerId,
+    );
+    try {
+      let result: unknown;
+      let handlerFailed = false;
+      let handlerError: unknown;
+      try {
+        const handler = this.handlers.resolve(claim.handlerKey);
+        result = await handler.handle(claim.configuration);
+      } catch (error) {
+        handlerFailed = true;
+        handlerError = error;
+      }
+
+      await heartbeat.stop();
+      if (heartbeat.failed) {
+        throw new TaskExecutionPersistenceError(
+          `Heartbeat failed for task execution ${taskExecutionId}`,
+          { cause: heartbeat.failure },
+        );
+      }
+
+      if (handlerFailed) {
+        await this.persistFailure(taskExecutionId, claim.attempt, handlerError);
+        return;
+      }
+
+      try {
+        const completed = await this.taskExecutions.complete(
+          taskExecutionId,
+          claim.attempt,
+          result,
+        );
+        if (!completed) {
+          throw new TaskExecutionPersistenceError(
+            `Could not complete task execution ${taskExecutionId}: its running attempt is no longer current`,
+          );
+        }
+      } catch (error) {
+        if (!(error instanceof TaskResultSerializationError)) {
+          if (error instanceof TaskExecutionPersistenceError) throw error;
+          throw new TaskExecutionPersistenceError(
+            `Could not persist completion for task execution ${taskExecutionId}`,
+            { cause: error },
+          );
+        }
+        await this.persistFailure(taskExecutionId, claim.attempt, error);
+      }
+    } finally {
+      await heartbeat.stop();
+    }
+  }
+
+  private async persistFailure(
+    taskExecutionId: string,
+    attempt: { id: string; attemptNumber: number },
+    handlerError: unknown,
+  ): Promise<void> {
+    try {
+      const failed = await this.taskExecutions.fail(
+        taskExecutionId,
+        attempt,
+        handlerError,
+      );
+      if (!failed) {
+        throw new TaskExecutionPersistenceError(
+          `Could not persist failure for task execution ${taskExecutionId}: its running attempt is no longer current`,
+        );
+      }
+    } catch (error) {
+      if (error instanceof TaskExecutionPersistenceError) throw error;
+      throw new TaskExecutionPersistenceError(
+        `Could not persist failure for task execution ${taskExecutionId}`,
+        { cause: error },
+      );
+    }
   }
 }

@@ -48,24 +48,192 @@ describe('validateTaskExecutionJob', () => {
 });
 
 describe('WorkerProcessor', () => {
-  it('claims a valid task execution before continuing processing', async () => {
-    const taskExecutions = {
-      claim: vi.fn().mockResolvedValue({
-        claimed: true,
-        attempt: {
-          id: 'attempt-id',
-          attemptNumber: 2,
-          status: 'RUNNING',
-          startedAt: new Date(),
-        },
-      }),
+  function createProcessor(
+    taskExecutions: Record<string, ReturnType<typeof vi.fn>>,
+    handlers: { resolve: ReturnType<typeof vi.fn> },
+    heartbeatSession = {
+      stop: vi.fn().mockResolvedValue(undefined),
+      failure: undefined,
+      failed: false,
+    },
+  ) {
+    const heartbeats = { start: vi.fn().mockReturnValue(heartbeatSession) };
+    const identity = { workerId: 'worker-test-1' };
+    return {
+      processor: new WorkerProcessor(
+        taskExecutions as never,
+        handlers as never,
+        heartbeats as never,
+        identity as never,
+      ),
+      heartbeats,
+      heartbeatSession,
     };
-    const processor = new WorkerProcessor(taskExecutions as never);
+  }
+
+  function claimedResult() {
+    return {
+      claimed: true,
+      attempt: {
+        id: 'attempt-id',
+        attemptNumber: 2,
+        status: 'RUNNING',
+        startedAt: new Date(),
+      },
+      handlerKey: 'echo',
+      configuration: { message: 'hello' },
+    };
+  }
+
+  it('runs the resolved handler and persists its result', async () => {
+    const taskExecutions = {
+      claim: vi.fn().mockResolvedValue(claimedResult()),
+      complete: vi.fn().mockResolvedValue(true),
+      fail: vi.fn(),
+    };
+    const handler = { handle: vi.fn().mockResolvedValue({ value: 7 }) };
+    const handlers = { resolve: vi.fn().mockReturnValue(handler) };
+    const { processor, heartbeats, heartbeatSession } = createProcessor(
+      taskExecutions,
+      handlers,
+    );
 
     await expect(
       processor.process(job(TASK_EXECUTION_JOB, { taskExecutionId }) as Job),
     ).resolves.toBeUndefined();
-    expect(taskExecutions.claim).toHaveBeenCalledWith(taskExecutionId);
+    expect(taskExecutions.claim).toHaveBeenCalledWith(
+      taskExecutionId,
+      'worker-test-1',
+    );
+    expect(heartbeats.start).toHaveBeenCalledWith(
+      taskExecutionId,
+      expect.objectContaining({ id: 'attempt-id', attemptNumber: 2 }),
+      'worker-test-1',
+    );
+    expect(heartbeatSession.stop).toHaveBeenCalled();
+    expect(handler.handle).toHaveBeenCalledWith({ message: 'hello' });
+    expect(taskExecutions.complete).toHaveBeenCalledWith(
+      taskExecutionId,
+      expect.objectContaining({ id: 'attempt-id', attemptNumber: 2 }),
+      { value: 7 },
+    );
+    expect(taskExecutions.fail).not.toHaveBeenCalled();
+  });
+
+  it('keeps an active job pending until its handler settles during a graceful drain', async () => {
+    let finishHandler!: (result: unknown) => void;
+    const taskExecutions = {
+      claim: vi.fn().mockResolvedValue(claimedResult()),
+      complete: vi.fn().mockResolvedValue(true),
+      fail: vi.fn(),
+    };
+    const handler = {
+      handle: vi.fn(
+        () => new Promise<unknown>((resolve) => (finishHandler = resolve)),
+      ),
+    };
+    const { processor } = createProcessor(taskExecutions, {
+      resolve: vi.fn().mockReturnValue(handler),
+    });
+
+    const processing = processor.process(
+      job(TASK_EXECUTION_JOB, { taskExecutionId }) as Job,
+    );
+    await vi.waitFor(() => expect(handler.handle).toHaveBeenCalledOnce());
+    expect(taskExecutions.complete).not.toHaveBeenCalled();
+    expect(taskExecutions.fail).not.toHaveBeenCalled();
+
+    finishHandler({ done: true });
+    await expect(processing).resolves.toBeUndefined();
+    expect(taskExecutions.complete).toHaveBeenCalledOnce();
+    expect(taskExecutions.fail).not.toHaveBeenCalled();
+  });
+
+  it('persists handler failures and does not report them as BullMQ failures', async () => {
+    const failure = new Error('handler failed');
+    const taskExecutions = {
+      claim: vi.fn().mockResolvedValue(claimedResult()),
+      complete: vi.fn(),
+      fail: vi.fn().mockResolvedValue(true),
+    };
+    const handlers = {
+      resolve: vi
+        .fn()
+        .mockReturnValue({ handle: vi.fn().mockRejectedValue(failure) }),
+    };
+    const { processor, heartbeatSession } = createProcessor(
+      taskExecutions,
+      handlers,
+    );
+
+    await expect(
+      processor.process(job(TASK_EXECUTION_JOB, { taskExecutionId }) as Job),
+    ).resolves.toBeUndefined();
+    expect(taskExecutions.fail).toHaveBeenCalledWith(
+      taskExecutionId,
+      expect.objectContaining({ id: 'attempt-id', attemptNumber: 2 }),
+      failure,
+    );
+    expect(heartbeatSession.stop).toHaveBeenCalled();
+  });
+
+  it('fails a task when the handler result cannot be serialized', async () => {
+    const circular: { self?: unknown } = {};
+    circular.self = circular;
+    const taskExecutions = {
+      claim: vi.fn().mockResolvedValue(claimedResult()),
+      complete: vi.fn().mockRejectedValue(new Error('serialization error')),
+      fail: vi.fn().mockResolvedValue(true),
+    };
+    const handlers = {
+      resolve: vi
+        .fn()
+        .mockReturnValue({ handle: vi.fn().mockResolvedValue(circular) }),
+    };
+    const { processor, heartbeatSession } = createProcessor(
+      taskExecutions,
+      handlers,
+    );
+
+    const { TaskResultSerializationError } =
+      await import('./task-execution.errors.js');
+    taskExecutions.complete.mockRejectedValueOnce(
+      new TaskResultSerializationError(),
+    );
+    await expect(
+      processor.process(job(TASK_EXECUTION_JOB, { taskExecutionId }) as Job),
+    ).resolves.toBeUndefined();
+    expect(taskExecutions.fail).toHaveBeenCalledWith(
+      taskExecutionId,
+      expect.objectContaining({ id: 'attempt-id', attemptNumber: 2 }),
+      expect.objectContaining({ name: TaskResultSerializationError.name }),
+    );
+    expect(heartbeatSession.stop).toHaveBeenCalled();
+  });
+
+  it('surfaces persistence failures instead of acknowledging successful execution', async () => {
+    const persistenceError = new Error('database unavailable');
+    const taskExecutions = {
+      claim: vi.fn().mockResolvedValue(claimedResult()),
+      complete: vi.fn().mockRejectedValue(persistenceError),
+    };
+    const handlers = {
+      resolve: vi
+        .fn()
+        .mockReturnValue({ handle: vi.fn().mockResolvedValue('ok') }),
+    };
+    const { processor, heartbeatSession } = createProcessor(
+      taskExecutions,
+      handlers,
+    );
+
+    await expect(
+      processor.process(job(TASK_EXECUTION_JOB, { taskExecutionId }) as Job),
+    ).rejects.toMatchObject({
+      name: 'TaskExecutionPersistenceError',
+      cause: persistenceError,
+    });
+    expect(heartbeatSession.stop).toHaveBeenCalled();
   });
 
   it('safely ignores a task execution that could not be claimed', async () => {
@@ -74,19 +242,62 @@ describe('WorkerProcessor', () => {
         .fn()
         .mockResolvedValue({ claimed: false, reason: 'task-not-claimable' }),
     };
-    const processor = new WorkerProcessor(taskExecutions as never);
+    const { processor, heartbeats } = createProcessor(taskExecutions, {
+      resolve: vi.fn(),
+    });
 
     await expect(
       processor.process(job(TASK_EXECUTION_JOB, { taskExecutionId }) as Job),
     ).resolves.toBeUndefined();
-    expect(taskExecutions.claim).toHaveBeenCalledWith(taskExecutionId);
+    expect(taskExecutions.claim).toHaveBeenCalledWith(
+      taskExecutionId,
+      'worker-test-1',
+    );
+    expect(heartbeats.start).not.toHaveBeenCalled();
   });
 
   it('rejects malformed jobs so BullMQ records processing failure', async () => {
-    const processor = new WorkerProcessor({ claim: vi.fn() } as never);
+    const { processor } = createProcessor(
+      { claim: vi.fn() },
+      { resolve: vi.fn() },
+    );
 
     await expect(
       processor.process(job('other-job', {}) as Job),
     ).rejects.toThrow('Unsupported task execution job name');
+  });
+
+  it('surfaces heartbeat failures as infrastructure failures after stopping the loop', async () => {
+    const heartbeatFailure = new Error('heartbeat database write failed');
+    const taskExecutions = {
+      claim: vi.fn().mockResolvedValue(claimedResult()),
+      complete: vi.fn(),
+      fail: vi.fn(),
+    };
+    const handlers = {
+      resolve: vi
+        .fn()
+        .mockReturnValue({ handle: vi.fn().mockResolvedValue('ok') }),
+    };
+    const heartbeatSession = {
+      stop: vi.fn().mockResolvedValue(undefined),
+      failure: heartbeatFailure,
+      failed: true,
+    };
+    const { processor } = createProcessor(
+      taskExecutions,
+      handlers,
+      heartbeatSession,
+    );
+
+    await expect(
+      processor.process(job(TASK_EXECUTION_JOB, { taskExecutionId }) as Job),
+    ).rejects.toMatchObject({
+      name: 'TaskExecutionPersistenceError',
+      cause: heartbeatFailure,
+    });
+    expect(taskExecutions.complete).not.toHaveBeenCalled();
+    expect(taskExecutions.fail).not.toHaveBeenCalled();
+    expect(heartbeatSession.stop).toHaveBeenCalled();
   });
 });

@@ -103,9 +103,25 @@ describe('environment configuration', () => {
       REDIS_HOST: 'redis.internal',
       REDIS_PORT: 6380,
       REDIS_PASSWORD: 'secret',
+      WORKER_SHUTDOWN_GRACE_PERIOD_MS: 30_000,
     });
     expect(
       workerEnvironmentSchema.safeParse({ REDIS_PORT: 'invalid' }).success,
+    ).toBe(false);
+    expect(
+      validateWorkerEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/flowforge',
+        WORKER_ID: 'worker-process-1',
+        WORKER_SHUTDOWN_GRACE_PERIOD_MS: '5000',
+      }),
+    ).toMatchObject({
+      WORKER_ID: 'worker-process-1',
+      WORKER_SHUTDOWN_GRACE_PERIOD_MS: 5_000,
+    });
+    expect(
+      workerEnvironmentSchema.safeParse({
+        WORKER_SHUTDOWN_GRACE_PERIOD_MS: '500',
+      }).success,
     ).toBe(false);
     expect(
       workerEnvironmentSchema.safeParse({

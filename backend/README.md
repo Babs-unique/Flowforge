@@ -97,8 +97,15 @@ Prisma schema and generate a new migration before applying schema changes.
 Run the BullMQ consumer independently from the API with `npm run start:worker`
 or use `npm run start:worker:dev` during development. The worker only requires
 the PostgreSQL and Redis connection settings. It atomically claims queued task
-executions and creates a running task attempt in the same transaction. Handler
-execution and retry behavior are not implemented yet.
+executions, creates a running task attempt, runs the registered handler, and
+persists its result or error. Each process gets a unique worker ID by default;
+set `WORKER_ID` to override it, using a different value for each running
+process. While a handler runs, the worker updates the task attempt heartbeat
+every 10 seconds. SIGTERM and SIGINT ask Nest to stop taking jobs and drain
+active handlers. `WORKER_SHUTDOWN_GRACE_PERIOD_MS` sets the shutdown deadline in
+milliseconds (default `30000`, allowed range `1000` to `300000`). If a handler
+exceeds the deadline, the process exits without persisting a false task result.
+Automatic retry and stale-worker recovery are not implemented.
 
 ## Authentication configuration
 

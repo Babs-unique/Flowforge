@@ -8,7 +8,10 @@ import { TASK_EXECUTION_QUEUE } from '../scheduler/scheduler.constants.js';
 import { ExampleTaskHandler } from './example-task.handler.js';
 import { TaskHandlerRegistry } from './task-handler-registry.service.js';
 import { TaskExecutionService } from './task-execution.service.js';
+import { TaskHeartbeatService } from './task-heartbeat.service.js';
 import { WorkerProcessor } from './worker.processor.js';
+import { WorkerIdentityService } from './worker-identity.service.js';
+import { WorkerShutdownService } from './worker-shutdown.service.js';
 
 @Module({
   imports: [
@@ -27,6 +30,9 @@ import { WorkerProcessor } from './worker.processor.js';
   providers: [
     WorkerProcessor,
     TaskExecutionService,
+    TaskHeartbeatService,
+    WorkerIdentityService,
+    WorkerShutdownService,
     ExampleTaskHandler,
     {
       provide: TaskHandlerRegistry,
