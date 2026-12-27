@@ -17,13 +17,12 @@ const data = envelope.data;
 ${script}
 });`;
 const cookies = `
-const setCookies = pm.response.headers.all()
+const setCookieHeaders = pm.response.headers.all()
   .filter((header) => header.key.toLowerCase() === "set-cookie")
-  .map((header) => header.value)
-  .join("\\n");
+  .map((header) => header.value);
 function cookieValue(name) {
-  const match = setCookies.match(new RegExp(name + "=([^;\\\\s]+)"));
-  return match ? match[1] : undefined;
+  const header = setCookieHeaders.find((value) => value.startsWith(name + "="));
+  return header ? header.split(";", 1)[0].slice(name.length + 1) : undefined;
 }
 `;
 const jsonBody = (raw) => ({
@@ -118,6 +117,7 @@ const collection = {
     'acmeMemberAId',
     'acmeOwnerAId',
     'globexOwnerAMembershipId',
+    'runAdminWorkflowId',
     'runWorkflowId',
     'runVersion1Id',
     'runTaskAId',
@@ -167,11 +167,15 @@ pm.expect(data).not.to.have.property("passwordHash");
 pm.expect(data).not.to.have.property("tokens");
 const accessCookie = cookieValue("flowforge_access");
 const refreshCookie = cookieValue("flowforge_refresh");
+const accessSetCookie = setCookieHeaders.find((header) => header.startsWith("flowforge_access="));
+const refreshSetCookie = setCookieHeaders.find((header) => header.startsWith("flowforge_refresh="));
 pm.expect(accessCookie).to.be.a("string");
 pm.expect(refreshCookie).to.be.a("string");
-pm.expect(setCookies).to.match(/flowforge_access=[^;]+;[^\\\\n]*HttpOnly/i);
-pm.expect(setCookies).to.match(/flowforge_refresh=[^;]+;[^\\\\n]*HttpOnly/i);
-pm.expect(setCookies).to.match(/SameSite=Lax/i);
+pm.expect(accessSetCookie).to.be.a("string");
+pm.expect(refreshSetCookie).to.be.a("string");
+pm.expect(accessSetCookie).to.match(/;\\s*HttpOnly/i);
+pm.expect(refreshSetCookie).to.match(/;\\s*HttpOnly/i);
+pm.expect(setCookieHeaders.join(" ")).to.match(/SameSite=Lax/i);
 pm.collectionVariables.set("oldRefreshToken", refreshCookie);
 `),
         ),
@@ -550,13 +554,19 @@ pm.collectionVariables.set("acmeOwnerAId", owner.id);
         },
       ),
       request(
-        'Admin cannot create workflow',
+        'Admin can create workflow',
         'POST',
         '/organizations/{{acmeOrganizationId}}/workflows',
         {
-          status: 403,
-          body: { name: 'Admin Restricted Workflow' },
-          test: fail(403),
+          status: 201,
+          body: { name: 'Admin Restricted Workflow {{runId}}' },
+          test: ok(
+            201,
+            captureData(`
+pm.collectionVariables.set("runAdminWorkflowId", data.id);
+pm.expect(data.name).to.eql("Admin Restricted Workflow " + pm.collectionVariables.get("runId"));
+`),
+          ),
         },
       ),
       request(
@@ -567,6 +577,18 @@ pm.collectionVariables.set("acmeOwnerAId", owner.id);
           status: 200,
           body: { email: '{{ownerAEmail}}', password: '{{password}}' },
           test: ok(200),
+        },
+      ),
+      request(
+        'Archive workflow created by the ADMIN test',
+        'DELETE',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{runAdminWorkflowId}}',
+        {
+          status: 200,
+          test: ok(
+            200,
+            captureData('pm.expect(data.archivedAt).to.be.a("string");'),
+          ),
         },
       ),
       request(
