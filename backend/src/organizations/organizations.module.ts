@@ -6,6 +6,8 @@ import { OrganizationMembershipGuard } from './guards/organization-membership.gu
 import { OrganizationsController } from './organizations.controller.js';
 import { OrganizationsService } from './organizations.service.js';
 
+// Organization membership is the authorization boundary shared by workflow
+// and task routes.
 @Module({
   imports: [JwtModule.register({}), PrismaModule, AuthModule],
   controllers: [OrganizationsController],

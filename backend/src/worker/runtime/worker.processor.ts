@@ -1,0 +1,186 @@
+import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { Injectable, Logger } from '@nestjs/common';
+import { DelayedError } from 'bullmq';
+import type { Job } from 'bullmq';
+import {
+  TASK_EXECUTION_JOB,
+  TASK_EXECUTION_QUEUE,
+} from '../../scheduler/scheduler.constants.js';
+import { TaskHandlerRegistry } from '../handlers/task-handler-registry.service.js';
+import {
+  TaskExecutionPersistenceError,
+  TaskResultSerializationError,
+} from '../execution/task-execution.errors.js';
+import { TaskHeartbeatService } from '../execution/task-heartbeat.service.js';
+import { TaskExecutionService } from '../execution/task-execution.service.js';
+import { WorkerIdentityService } from './worker-identity.service.js';
+
+export interface TaskExecutionJobPayload {
+  taskExecutionId: string;
+}
+
+const taskExecutionIdPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const unsupportedHandlerDelayMs = 30_000;
+
+export function validateTaskExecutionJob(
+  job: Pick<Job, 'name' | 'data'>,
+): TaskExecutionJobPayload {
+  if (job.name !== TASK_EXECUTION_JOB) {
+    throw new Error(`Unsupported task execution job name: ${job.name}`);
+  }
+
+  if (
+    job.data === null ||
+    typeof job.data !== 'object' ||
+    Array.isArray(job.data)
+  ) {
+    throw new Error('Task execution job data must be an object');
+  }
+
+  const data = job.data as Record<string, unknown>;
+  if (
+    Object.keys(data).length !== 1 ||
+    typeof data.taskExecutionId !== 'string' ||
+    !taskExecutionIdPattern.test(data.taskExecutionId)
+  ) {
+    throw new Error(
+      'Task execution job data must contain a valid taskExecutionId',
+    );
+  }
+
+  return { taskExecutionId: data.taskExecutionId };
+}
+
+@Injectable()
+@Processor(TASK_EXECUTION_QUEUE)
+export class WorkerProcessor extends WorkerHost {
+  private readonly logger = new Logger(WorkerProcessor.name);
+
+  constructor(
+    private readonly taskExecutions: TaskExecutionService,
+    private readonly handlers: TaskHandlerRegistry,
+    private readonly heartbeats: TaskHeartbeatService,
+    private readonly workerIdentity: WorkerIdentityService,
+  ) {
+    super();
+  }
+
+  async process(job: Job): Promise<void> {
+    const { taskExecutionId } = validateTaskExecutionJob(job);
+    const claim = await this.taskExecutions.claim(
+      taskExecutionId,
+      this.workerIdentity.workerId,
+      (handlerKey) => this.handlers.has(handlerKey),
+    );
+    if (!claim.claimed) {
+      if (claim.reason === 'unsupported-handler') {
+        this.logger.error(
+          `Deferring task execution ${taskExecutionId}: no handler registered for "${claim.handlerKey}"`,
+        );
+        if (!job.token) {
+          throw new Error(
+            `No task handler is registered for key "${claim.handlerKey}"`,
+          );
+        }
+        // Leave the task QUEUED and revisit after the worker is restarted with
+        // the missing handler registered, instead of failing the workflow.
+        await job.moveToDelayed(
+          Date.now() + unsupportedHandlerDelayMs,
+          job.token,
+        );
+        throw new DelayedError();
+      }
+      this.logger.warn(
+        `Ignored task execution ${taskExecutionId}: ${claim.reason}`,
+      );
+      return;
+    }
+
+    this.logger.log(
+      `Claimed task execution ${taskExecutionId} as attempt ${claim.attempt.attemptNumber}`,
+    );
+
+    const heartbeat = this.heartbeats.start(
+      taskExecutionId,
+      claim.attempt,
+      this.workerIdentity.workerId,
+    );
+    try {
+      // Keep handler failures separate from persistence failures: handler
+      // errors become task outcomes, while database errors remain BullMQ errors.
+      let result: unknown;
+      let handlerFailed = false;
+      let handlerError: unknown;
+      try {
+        const handler = this.handlers.resolve(claim.handlerKey);
+        result = await handler.handle(claim.configuration);
+      } catch (error) {
+        handlerFailed = true;
+        handlerError = error;
+      }
+
+      await heartbeat.stop();
+      if (heartbeat.failed) {
+        throw new TaskExecutionPersistenceError(
+          `Heartbeat failed for task execution ${taskExecutionId}`,
+          { cause: heartbeat.failure },
+        );
+      }
+
+      if (handlerFailed) {
+        await this.persistFailure(taskExecutionId, claim.attempt, handlerError);
+        return;
+      }
+
+      try {
+        const completed = await this.taskExecutions.complete(
+          taskExecutionId,
+          claim.attempt,
+          result,
+        );
+        if (!completed) {
+          throw new TaskExecutionPersistenceError(
+            `Could not complete task execution ${taskExecutionId}: its running attempt is no longer current`,
+          );
+        }
+      } catch (error) {
+        if (!(error instanceof TaskResultSerializationError)) {
+          if (error instanceof TaskExecutionPersistenceError) throw error;
+          throw new TaskExecutionPersistenceError(
+            `Could not persist completion for task execution ${taskExecutionId}`,
+            { cause: error },
+          );
+        }
+        await this.persistFailure(taskExecutionId, claim.attempt, error);
+      }
+    } finally {
+      await heartbeat.stop();
+    }
+  }
+
+  private async persistFailure(
+    taskExecutionId: string,
+    attempt: { id: string; attemptNumber: number },
+    handlerError: unknown,
+  ): Promise<void> {
+    try {
+      const failed = await this.taskExecutions.fail(
+        taskExecutionId,
+        attempt,
+        handlerError,
+      );
+      if (!failed) {
+        throw new TaskExecutionPersistenceError(
+          `Could not persist failure for task execution ${taskExecutionId}: its running attempt is no longer current`,
+        );
+      }
+    } catch (error) {
+      if (error instanceof TaskExecutionPersistenceError) throw error;
+      throw new TaskExecutionPersistenceError(
+        `Could not persist failure for task execution ${taskExecutionId}`,
+        { cause: error },
+      );
+    }
+  }
+}

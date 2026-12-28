@@ -5,6 +5,8 @@ import { AccessTokenGuard } from './guards/access-token.guard.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
 
+// Auth owns credential/session routes and exports AccessTokenGuard for
+// organization-scoped modules.
 @Module({
   imports: [JwtModule.register({}), PrismaModule],
   controllers: [AuthController],

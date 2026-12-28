@@ -7,6 +7,8 @@ import { TaskDependenciesController } from './task-dependencies.controller.js';
 import { TasksController } from './tasks.controller.js';
 import { TasksService } from './tasks.service.js';
 
+// TaskModule owns versioned task definitions and dependency mutations; it does
+// not execute task handlers.
 @Module({
   imports: [
     JwtModule.register({}),

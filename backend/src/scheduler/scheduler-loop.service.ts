@@ -12,6 +12,8 @@ export class SchedulerLoopService {
   private readonly batchSize: number;
   private lastCycleStartedAt = 0;
   private polling = false;
+  private stopping = false;
+  private activeCycle: Promise<void> | undefined;
   private pendingCursor: string | undefined;
   private runningCursor: string | undefined;
 
@@ -26,22 +28,41 @@ export class SchedulerLoopService {
 
   @Cron(CronExpression.EVERY_SECOND, { name: 'flowforge-scheduler-loop' })
   async poll(): Promise<void> {
+    if (this.stopping) return;
     const now = Date.now();
+    // Cron wakes frequently, but these guards enforce the configured interval
+    // and ensure a slow cycle cannot overlap the next one.
     if (this.polling || now - this.lastCycleStartedAt < this.intervalMs) return;
 
     this.polling = true;
     this.lastCycleStartedAt = now;
+    const cycle = this.runCycle();
+    this.activeCycle = cycle;
+    try {
+      await cycle;
+    } finally {
+      this.polling = false;
+      if (this.activeCycle === cycle) this.activeCycle = undefined;
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true;
+    await this.activeCycle;
+  }
+
+  private async runCycle(): Promise<void> {
     try {
       await this.initializePendingExecutions();
       await this.dispatchRunningExecutions();
     } catch (error) {
       this.logger.error('Scheduler cycle failed', error);
-    } finally {
-      this.polling = false;
     }
   }
 
   private async initializePendingExecutions(): Promise<void> {
+    // Cursor through bounded pages and wrap around after the last page so a
+    // busy queue cannot starve executions beyond the current batch.
     let executions = await this.prisma.workflowExecution.findMany({
       where: {
         status: WorkflowExecutionStatus.PENDING,

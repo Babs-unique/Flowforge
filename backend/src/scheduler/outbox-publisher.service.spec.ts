@@ -76,7 +76,7 @@ describe('OutboxPublisherService', () => {
     expect(queue.add).toHaveBeenCalledWith(
       'execute-task',
       { taskExecutionId: 'task-execution-id' },
-      { jobId: 'task-execution-id' },
+      { jobId: 'outbox-id' },
     );
     expect(prisma.outbox.updateMany).toHaveBeenNthCalledWith(2, {
       where: {
@@ -198,6 +198,29 @@ describe('OutboxPublisherService', () => {
     );
     expect(queue.add).toHaveBeenCalledTimes(1);
     expect(prisma.outbox.updateMany).toHaveBeenCalledTimes(2);
+  });
+
+  it('drains an active publication cycle and ignores further cron runs after stop', async () => {
+    const { publisher, prisma } = createHarness();
+    let resolveCandidates!: (rows: never[]) => void;
+    prisma.outbox.findMany.mockImplementationOnce(
+      () =>
+        new Promise<never[]>((resolve) => {
+          resolveCandidates = resolve;
+        }),
+    );
+
+    const cycle = publisher.publishPending();
+    const stopping = publisher.stop();
+    await publisher.publishPending();
+    expect(prisma.outbox.findMany).toHaveBeenCalledTimes(1);
+
+    resolveCandidates([]);
+    await cycle;
+    await stopping;
+
+    await publisher.publishPending();
+    expect(prisma.outbox.findMany).toHaveBeenCalledTimes(1);
   });
 
   it('does not record a stale failure after another publisher takes over the claim', async () => {

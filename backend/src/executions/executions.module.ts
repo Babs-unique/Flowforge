@@ -6,6 +6,8 @@ import { PrismaModule } from '../prisma/prisma.module.js';
 import { ExecutionsController } from './executions.controller.js';
 import { ExecutionsService } from './executions.service.js';
 
+// Execution requests snapshot the latest published version and commit an
+// outbox event for the scheduler in the same database transaction.
 @Module({
   imports: [
     JwtModule.register({}),

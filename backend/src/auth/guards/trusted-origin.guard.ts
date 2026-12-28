@@ -30,10 +30,9 @@ export class TrustedOriginGuard implements CanActivate {
 
   canActivate(context: ExecutionContext): boolean {
     const request = context.switchToHttp().getRequest<Request>();
-    if (
-      this.isDevelopment ||
-      !STATE_CHANGING_METHODS.has(request.method)
-    ) {
+    // Browsers attach session cookies automatically, so production writes must
+    // prove they came from an explicitly trusted origin.
+    if (this.isDevelopment || !STATE_CHANGING_METHODS.has(request.method)) {
       return true;
     }
 

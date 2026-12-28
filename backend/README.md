@@ -63,27 +63,101 @@ database transaction. Outbox delivery is at-least-once, so consumers should
 deduplicate by outbox ID; arbitrary external side effects are not exactly-once.
 Before rolling the backend back to a release without the task outbox publisher,
 keep a publisher-capable instance running until all `task.execution.dispatch`
-outbox rows are `PUBLISHED`. Verify this with:
+outbox rows are `PUBLISHED`. This confirms transport handoff only; it does not
+mean a task ran. A rollback must also account for every `QUEUED` task.
+
+The Phase 5.2 worker validates and logs a job, then BullMQ marks that job
+completed while the database task remains `QUEUED`. Do not run this
+validation-only worker against a shared queue containing work that must execute.
+Before rolling back to a release without the outbox publisher, or recovering
+jobs consumed by this validation-only worker, stop all workers and
+scheduler/publisher processes. Find affected dispatches with:
 
 ```sql
-SELECT count(*)
-FROM "Outbox"
-WHERE "eventType" = 'task.execution.dispatch'
-  AND "status" <> 'PUBLISHED';
+SELECT DISTINCT task."id" AS "taskExecutionId", outbox."id" AS "outboxId"
+FROM "TaskExecution" AS task
+JOIN "Outbox" AS outbox
+  ON outbox."aggregateType" = 'TaskExecution'
+ AND outbox."aggregateId" = task."id"
+WHERE task."status" = 'QUEUED'
+  AND outbox."eventType" = 'task.execution.dispatch';
 ```
 
-Do not remove the last publisher-capable instance while this count is nonzero:
-an older scheduler only selects `READY` tasks and cannot resume queued tasks
-whose outbox records have not reached BullMQ.
+With all consumers stopped, remove each affected BullMQ job by both its
+`outboxId` (current publisher) and `taskExecutionId` (older publisher), ignoring
+IDs that do not exist. Then set those task execution rows from `QUEUED` to
+`READY` and update `updatedAt` to the current time. Start the scheduler again;
+it will claim the tasks and create fresh outbox records. Do not start an
+execution-capable worker until it has the atomic `QUEUED` to `RUNNING` claim.
 `npm run build` generates the Prisma Client automatically. Add models to the
 Prisma schema and generate a new migration before applying schema changes.
+
+## Scheduler process
+
+Run the scheduler independently from the API and worker with
+`npm run start:scheduler`, or use `npm run start:scheduler:dev` during
+development. It is a standalone NestJS application context that owns the
+outbox publisher and execution reconciliation cron jobs, using the shared
+PostgreSQL and Redis settings. The API only records executions and outbox rows;
+it does not register scheduler cron jobs or import the scheduler module, so
+each process can be started, scaled, and restarted separately. The scheduler
+does not require API secrets; configure `DATABASE_URL`, the `REDIS_*` settings,
+and optionally `SCHEDULER_POLL_INTERVAL_MS`, `SCHEDULER_BATCH_SIZE`, and
+`SCHEDULER_SHUTDOWN_GRACE_PERIOD_MS` (default `30000`, allowed range `1000` to
+`300000`). SIGTERM and SIGINT stop new cron cycles, wait for the active cycle to
+drain within the grace period, and then close database and Redis connections.
 
 ## Worker process
 
 Run the BullMQ consumer independently from the API with `npm run start:worker`
 or use `npm run start:worker:dev` during development. The worker only requires
-the Redis connection settings; task execution and database state transitions
-are not implemented yet.
+the PostgreSQL and Redis connection settings. It atomically claims queued task
+executions, creates a running task attempt, runs the registered handler, and
+persists its result or error. Each process gets a unique worker ID by default;
+set `WORKER_ID` to override it, using a different value for each running
+process. While a handler runs, the worker updates the task attempt heartbeat
+every 10 seconds. SIGTERM and SIGINT ask Nest to stop taking jobs and drain
+active handlers. `WORKER_SHUTDOWN_GRACE_PERIOD_MS` sets the shutdown deadline in
+milliseconds (default `30000`, allowed range `1000` to `300000`). If a handler
+exceeds the deadline, the process exits without persisting a false task result.
+
+The worker checks handler compatibility inside the claim transaction before
+creating an attempt. If no registered handler matches the job's `handlerKey`,
+the claim rolls back, the task remains `QUEUED`, and the BullMQ job is delayed
+for retry so it can resume after a worker with the handler starts. This is
+enforced per claim rather than at worker startup, so a published workflow that
+references an unregistered handler does not prevent the worker from consuming
+compatible work.
+
+Automatic retry and automatic stale-worker recovery are not implemented. If a
+worker process exits or loses persistence after claiming a task, the task and
+attempt remain `RUNNING`. After confirming the exact attempt is abandoned,
+reconcile it without re-running its handler:
+
+```bash
+npm run worker:reconcile-attempt -- <taskExecutionId> <attemptNumber> "reason"
+```
+
+This atomically marks the matching running task `FAILED` and its attempt
+`TIMED_OUT` with an `OrphanedTaskAttemptError`; the scheduler then fails the
+workflow execution on its next cycle. It refuses to act if the task or attempt
+no longer matches, so late terminal writes cannot overwrite a completed task.
+
+## Manual API checks
+
+The checked-in Postman collection is generated from
+`postman/build-manual-collection.mjs`. Run `npm run postman:build` after editing
+the generator. Start PostgreSQL, Redis, and the API, then run
+`npm run seed:manual` followed by `npm run postman:test` to run the existing
+collection with Newman. Start the API, scheduler, and worker processes first,
+along with PostgreSQL and Redis, because the collection also polls scheduler
+and worker execution outcomes. Use `npm run start:scheduler` and
+`npm run start:worker` (or their `:dev` variants) in separate terminals. The
+environment defaults to port `3030`; after seeding, update both `baseUrl` and
+`noCookieBaseUrl` in `test-data/manual-api.postman_environment.json` if the API
+uses a different `PORT`. Keep `localhost` and `127.0.0.1` as distinct hosts so cookie-dependent
+and cookie-isolated checks remain separate. Each run creates fresh temporary
+users, organizations, workflows, and executions, and does not delete them.
 
 ## Authentication configuration
 
@@ -185,8 +259,9 @@ by dependencies or task executions.
 - `PATCH /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks/:taskId`
 - `DELETE /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks/:taskId`
 
-`handlerKey` is an identifier only; handler registration and DAG scheduling are
-not implemented. Dependency graph validation runs when a version is published.
+`handlerKey` identifies the handler the worker resolves at claim time; jobs
+whose key is unregistered remain queued and are retried without creating a
+failed attempt. Dependency graph validation runs when a version is published.
 
 OWNER and ADMIN can also create, update, and delete task dependencies in a
 DRAFT version. Both referenced tasks must belong to that version; duplicate

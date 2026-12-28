@@ -11,6 +11,8 @@ export class WorkflowGraphService {
   ) {}
 
   async buildGraph(workflowVersionId: string): Promise<Graph> {
+    // Sort both inputs so validation and any cycle report are deterministic
+    // regardless of the order PostgreSQL returns rows.
     const [taskDefinitions, dependencies] = await Promise.all([
       this.prisma.taskDefinition.findMany({
         where: { workflowVersionId },

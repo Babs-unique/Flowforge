@@ -223,6 +223,71 @@
           }
         ]
       }
+    },
+    "workerEchoVerification": {
+      "workflowId": "bd63e2f5-fbdc-4897-88bb-21f040e878fd",
+      "archivedAt": null,
+      "versions": {
+        "v1": {
+          "id": "9d4b1663-2cf6-49fd-b1f1-7bb80dd203f2",
+          "versionNumber": 1,
+          "status": "PUBLISHED"
+        }
+      },
+      "tasks": {
+        "v1": [
+          {
+            "id": "81ab2a56-881c-4c64-a65c-ba5d7d817d32",
+            "taskKey": "echo-alpha"
+          },
+          {
+            "id": "d9264610-9264-4a41-83ab-06f84a8072db",
+            "taskKey": "echo-beta"
+          }
+        ]
+      }
+    },
+    "workerFailureVerification": {
+      "workflowId": "d62ea3b5-f5b1-46c6-b376-b15db91c30a7",
+      "archivedAt": null,
+      "versions": {
+        "v1": {
+          "id": "3fdbc2a5-2178-4729-b745-808849775fa3",
+          "versionNumber": 2,
+          "status": "PUBLISHED"
+        }
+      },
+      "tasks": {
+        "v1": [
+          {
+            "id": "5e21c69e-20e8-403e-a2f1-c070aa587c09",
+            "taskKey": "missing-handler"
+          }
+        ]
+      }
+    },
+    "workerDependencyVerification": {
+      "workflowId": "95f01348-b01c-4d57-8aae-d22c1360b5ee",
+      "archivedAt": null,
+      "versions": {
+        "v1": {
+          "id": "62f5df10-e607-4c95-8db7-6d7c45799546",
+          "versionNumber": 1,
+          "status": "PUBLISHED"
+        }
+      },
+      "tasks": {
+        "v1": [
+          {
+            "id": "8c0ac52a-7506-4686-8a63-b13dfbcafbaf",
+            "taskKey": "dependency-first"
+          },
+          {
+            "id": "93a3677b-dfd3-480d-b3d4-c98fe93d6982",
+            "taskKey": "dependency-second"
+          }
+        ]
+      }
     }
   }
 }

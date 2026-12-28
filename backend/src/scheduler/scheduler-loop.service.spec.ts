@@ -83,4 +83,47 @@ describe('SchedulerLoopService', () => {
     resolvePending([]);
     await cycle;
   });
+
+  it('drains the active cycle and ignores further polls after stop', async () => {
+    let resolvePending!: (rows: { id: string }[]) => void;
+    const prisma = {
+      workflowExecution: {
+        findMany: vi
+          .fn()
+          .mockImplementationOnce(
+            () =>
+              new Promise<{ id: string }[]>((resolve) => {
+                resolvePending = resolve;
+              }),
+          )
+          .mockResolvedValueOnce([])
+          .mockResolvedValue([]),
+      },
+    };
+    const scheduler = {
+      initializeExecution: vi.fn().mockResolvedValue(true),
+      reconcileExecution: vi.fn(),
+    };
+    const config = { get: vi.fn((_key: string, fallback: number) => fallback) };
+    const loop = new SchedulerLoopService(
+      prisma as unknown as PrismaService,
+      scheduler as unknown as SchedulerService,
+      config as never,
+    );
+
+    const cycle = loop.poll();
+    const stopping = loop.stop();
+    await loop.poll();
+    expect(prisma.workflowExecution.findMany).toHaveBeenCalledTimes(1);
+
+    resolvePending([{ id: 'pending-execution' }]);
+    await cycle;
+    await stopping;
+
+    expect(scheduler.initializeExecution).toHaveBeenCalledTimes(1);
+    expect(scheduler.reconcileExecution).not.toHaveBeenCalled();
+
+    await loop.poll();
+    expect(prisma.workflowExecution.findMany).toHaveBeenCalledTimes(2);
+  });
 });

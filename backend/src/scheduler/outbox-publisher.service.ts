@@ -18,6 +18,8 @@ const MAX_RETRY_DELAY_MS = 5 * 60 * 1000;
 export class OutboxPublisherService {
   private readonly logger = new Logger(OutboxPublisherService.name);
   private publishing = false;
+  private stopping = false;
+  private activeCycle: Promise<void> | undefined;
   private lastRunAt = 0;
   private readonly intervalMs: number;
   private readonly batchSize: number;
@@ -33,17 +35,31 @@ export class OutboxPublisherService {
 
   @Cron(CronExpression.EVERY_SECOND, { name: 'flowforge-outbox-publisher' })
   async publishPending(): Promise<void> {
+    if (this.stopping) return;
     const now = Date.now();
     if (this.publishing || now - this.lastRunAt < this.intervalMs) return;
     this.publishing = true;
     this.lastRunAt = now;
-
+    const cycle = this.runCycle(new Date(now));
+    this.activeCycle = cycle;
     try {
-      await this.publishBatch(new Date(now));
-    } catch (error) {
-      this.logger.error('Outbox publisher cycle failed', error);
+      await cycle;
     } finally {
       this.publishing = false;
+      if (this.activeCycle === cycle) this.activeCycle = undefined;
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true;
+    await this.activeCycle;
+  }
+
+  private async runCycle(now: Date): Promise<void> {
+    try {
+      await this.publishBatch(now);
+    } catch (error) {
+      this.logger.error('Outbox publisher cycle failed', error);
     }
   }
 
@@ -77,6 +93,8 @@ export class OutboxPublisherService {
       const claimStaleBefore = new Date(
         claimAt.getTime() - OUTBOX_LOCK_TIMEOUT_MS,
       );
+      // A per-record timestamp is the claim token used by both acknowledgement
+      // paths, so an expired claimant cannot overwrite a newer publisher.
       const claimWhere: Prisma.OutboxWhereInput =
         candidate.status === OutboxStatus.PROCESSING
           ? {
@@ -110,7 +128,7 @@ export class OutboxPublisherService {
         await this.queue.add(
           TASK_EXECUTION_JOB,
           { taskExecutionId },
-          { jobId: taskExecutionId },
+          { jobId: candidate.id },
         );
         const acknowledgement = await this.prisma.outbox.updateMany({
           where: {
