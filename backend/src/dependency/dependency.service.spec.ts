@@ -2,6 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 import {
   DependencyCondition,
   TaskExecutionStatus,
+  WorkflowExecutionStatus,
 } from '../generated/prisma/client.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { DependencyService } from './dependency.service.js';
@@ -28,6 +29,7 @@ function createHarness() {
     workflowVersionId: 'pinned-version',
     taskDefinitionId: 'dependent-task',
     status: TaskExecutionStatus.BLOCKED,
+    workflowExecution: { status: WorkflowExecutionStatus.RUNNING },
   });
   transaction.taskDependency.findMany.mockResolvedValue([
     {
@@ -147,6 +149,27 @@ describe('DependencyService', () => {
       workflowVersionId: 'pinned-version',
       taskDefinitionId: 'dependent-task',
       status: TaskExecutionStatus.READY,
+      workflowExecution: { status: WorkflowExecutionStatus.RUNNING },
+    });
+    const service = new DependencyService(prisma as unknown as PrismaService);
+
+    await expect(
+      service.evaluateTaskReadiness('dependent-execution'),
+    ).resolves.toBe(false);
+
+    expect(transaction.taskDependency.findMany).not.toHaveBeenCalled();
+    expect(transaction.taskExecution.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not ready a task while its workflow execution is not running', async () => {
+    const { prisma, transaction } = createHarness();
+    transaction.taskExecution.findUnique.mockResolvedValue({
+      id: 'dependent-execution',
+      workflowExecutionId: 'workflow-execution',
+      workflowVersionId: 'pinned-version',
+      taskDefinitionId: 'dependent-task',
+      status: TaskExecutionStatus.BLOCKED,
+      workflowExecution: { status: WorkflowExecutionStatus.PAUSED },
     });
     const service = new DependencyService(prisma as unknown as PrismaService);
 

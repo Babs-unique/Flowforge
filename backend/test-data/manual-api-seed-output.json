@@ -252,7 +252,26 @@
       "archivedAt": null,
       "versions": {
         "v1": {
-          "id": "4f2c83ce-6e55-4f00-ab94-5febe75faf2c",
+          "id": "3fdbc2a5-2178-4729-b745-808849775fa3",
+          "versionNumber": 2,
+          "status": "PUBLISHED"
+        }
+      },
+      "tasks": {
+        "v1": [
+          {
+            "id": "5e21c69e-20e8-403e-a2f1-c070aa587c09",
+            "taskKey": "missing-handler"
+          }
+        ]
+      }
+    },
+    "workerDependencyVerification": {
+      "workflowId": "95f01348-b01c-4d57-8aae-d22c1360b5ee",
+      "archivedAt": null,
+      "versions": {
+        "v1": {
+          "id": "62f5df10-e607-4c95-8db7-6d7c45799546",
           "versionNumber": 1,
           "status": "PUBLISHED"
         }
@@ -260,8 +279,12 @@
       "tasks": {
         "v1": [
           {
-            "id": "834a649e-8c26-4c55-bb1c-1a49d07f8042",
-            "taskKey": "missing-handler"
+            "id": "8c0ac52a-7506-4686-8a63-b13dfbcafbaf",
+            "taskKey": "dependency-first"
+          },
+          {
+            "id": "93a3677b-dfd3-480d-b3d4-c98fe93d6982",
+            "taskKey": "dependency-second"
           }
         ]
       }

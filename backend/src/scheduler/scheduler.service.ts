@@ -6,10 +6,14 @@ import {
   WorkflowExecutionStatus,
 } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { DependencyService } from '../dependency/dependency.service.js';
 
 @Injectable()
 export class SchedulerService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly dependencies: DependencyService,
+  ) {}
 
   async dispatchReadyTasks(workflowExecutionId: string): Promise<{
     selected: number;
@@ -38,9 +42,31 @@ export class SchedulerService {
     let status = await this.aggregateExecutionStatus(workflowExecutionId);
     if (status !== WorkflowExecutionStatus.RUNNING) return status;
 
+    await this.releaseReadyDependents(workflowExecutionId);
     await this.dispatchReadyTasks(workflowExecutionId);
     status = await this.aggregateExecutionStatus(workflowExecutionId);
     return status;
+  }
+
+  private async releaseReadyDependents(
+    workflowExecutionId: string,
+  ): Promise<void> {
+    // A completed predecessor makes its successors eligible; each
+    // BLOCKED -> READY transition rechecks all dependencies transactionally.
+    const blockedTasks = await this.prisma.taskExecution.findMany({
+      where: {
+        workflowExecutionId,
+        status: TaskExecutionStatus.BLOCKED,
+        workflowExecution: {
+          is: { status: WorkflowExecutionStatus.RUNNING },
+        },
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+    });
+    for (const task of blockedTasks) {
+      await this.dependencies.evaluateTaskReadiness(task.id);
+    }
   }
 
   async aggregateExecutionStatus(

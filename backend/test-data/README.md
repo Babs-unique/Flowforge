@@ -40,8 +40,14 @@ test-account credentials, organization IDs, workflow IDs, and version IDs.
 - **Globex Incident Response**: PUBLISHED linear workflow owned by Globex.
 - **Worker Echo Verification**: PUBLISHED parallel tasks using the registered
   `example.echo` handler; the worker completes both tasks and the workflow.
-- **Worker Failure Verification**: PUBLISHED task using an unregistered
-  `missing.handler` key; the worker fails the task and the workflow.
+- **Worker Failure Verification**: PUBLISHED task using the registered
+  `example.fail` handler; the worker fails the task and the workflow.
+- **Worker Dependency Verification**: PUBLISHED two-task linear workflow using
+  the registered `example.echo` handler; the collection verifies the successor
+  starts only after its predecessor completes.
+- The worker verification fixtures use registered handlers. Because published
+  versions are immutable, the seed script creates and publishes the next version
+  when an older fixture version no longer matches the expected task specs.
 
 No execution records are seeded.
 
@@ -77,8 +83,8 @@ node postman/build-manual-collection.mjs
 ```
 
 Before each run, start PostgreSQL, Redis, the API at the environment's
-configured URL, and the worker process (`npm run start:worker:dev`), then refresh
-the seeded fixtures:
+configured URL, the scheduler process (`npm run start:scheduler:dev`), and the
+worker process (`npm run start:worker:dev`), then refresh the seeded fixtures:
 
 ```bash
 npm run seed:manual
@@ -107,10 +113,11 @@ The collection covers every currently implemented HTTP route:
   workflows, and reading execution details scoped to the organization and
   workflow.
 - Scheduler and worker pipeline: the scheduler initializes pending executions,
-  dispatches ready tasks through outbox rows, the worker claims tasks and
-  creates attempts, successful handlers complete tasks with echoed results, and
-  unregistered handlers fail both the task and workflow. The collection polls
-  the execution endpoint until these transitions reach a terminal status.
+  dispatches ready tasks through outbox rows, releases a blocked successor only
+  after its predecessor completes, the worker claims tasks and creates attempts,
+  successful handlers complete tasks with echoed results, and a registered
+  handler failure fails both the task and workflow. The collection polls the
+  execution endpoint until these transitions reach a terminal status.
 
 It also exercises invalid DTOs and UUIDs, authentication failures, membership
 authorization and tenant isolation, cyclic publishing rejection, draft,

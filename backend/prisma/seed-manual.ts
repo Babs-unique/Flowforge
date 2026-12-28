@@ -288,16 +288,11 @@ async function main() {
     'Worker Echo Verification',
     'Published parallel tasks handled by the registered example.echo worker handler.',
   );
-  const workerEchoV1 = await ensureVersion({
+  const workerEchoFixture = await ensurePublishedFixture({
     workflow: workerEchoWorkflow,
     organizationId: orgA.id,
-    versionNumber: 1,
-    status: WorkflowVersionStatus.PUBLISHED,
     publishedAt: new Date('2026-04-15T09:00:00.000Z'),
-  });
-  const workerEchoTasks = await ensureTasks(
-    workerEchoV1,
-    [
+    specs: [
       {
         taskKey: 'echo-alpha',
         name: 'Echo Alpha',
@@ -317,53 +312,77 @@ async function main() {
         maxAttempts: 2,
       },
     ],
-    [],
-  );
-  const workerEchoV1Published = await publishVersion(
-    workerEchoV1,
-    new Date('2026-04-15T09:00:00.000Z'),
-  );
+  });
   workflowData.workerEchoVerification = {
     workflow: workerEchoWorkflow,
-    versions: { v1: workerEchoV1Published },
-    tasks: { v1: workerEchoTasks },
+    versions: { v1: workerEchoFixture.version },
+    tasks: { v1: workerEchoFixture.tasks },
   };
 
   const workerFailureWorkflow = await ensureWorkflow(
     orgA.id,
     'Worker Failure Verification',
-    'Published task using an unregistered handler to verify failed task and workflow outcomes.',
+    'Published task using the registered example.fail handler to verify failed task and workflow outcomes.',
   );
-  const workerFailureV1 = await ensureVersion({
+  const workerFailureFixture = await ensurePublishedFixture({
     workflow: workerFailureWorkflow,
     organizationId: orgA.id,
-    versionNumber: 1,
-    status: WorkflowVersionStatus.PUBLISHED,
     publishedAt: new Date('2026-04-16T09:00:00.000Z'),
-  });
-  const workerFailureTasks = await ensureTasks(
-    workerFailureV1,
-    [
+    specs: [
       {
         taskKey: 'missing-handler',
-        name: 'Missing Handler',
-        description: 'Fails because no worker handler is registered for its key.',
-        handlerKey: 'missing.handler',
+        name: 'Simulated Failure',
+        description:
+          'Fails through the registered example.fail worker handler.',
+        handlerKey: 'example.fail',
         configuration: { expect: 'failure' },
         timeoutSeconds: 30,
         maxAttempts: 1,
       },
     ],
-    [],
-  );
-  const workerFailureV1Published = await publishVersion(
-    workerFailureV1,
-    new Date('2026-04-16T09:00:00.000Z'),
-  );
+  });
   workflowData.workerFailureVerification = {
     workflow: workerFailureWorkflow,
-    versions: { v1: workerFailureV1Published },
-    tasks: { v1: workerFailureTasks },
+    versions: { v1: workerFailureFixture.version },
+    tasks: { v1: workerFailureFixture.tasks },
+  };
+
+  const workerDependencyWorkflow = await ensureWorkflow(
+    orgA.id,
+    'Worker Dependency Verification',
+    'Published linear workflow verifying that a dependent task runs only after its predecessor completes.',
+  );
+  const workerDependencyFixture = await ensurePublishedFixture({
+    workflow: workerDependencyWorkflow,
+    organizationId: orgA.id,
+    publishedAt: new Date('2026-04-17T09:00:00.000Z'),
+    specs: [
+      {
+        taskKey: 'dependency-first',
+        name: 'Dependency First',
+        description:
+          'Predecessor task that must complete before its successor runs.',
+        handlerKey: 'example.echo',
+        configuration: { message: 'first', sequence: 1 },
+        timeoutSeconds: 30,
+        maxAttempts: 1,
+      },
+      {
+        taskKey: 'dependency-second',
+        name: 'Dependency Second',
+        description: 'Successor task released after its predecessor completes.',
+        handlerKey: 'example.echo',
+        configuration: { message: 'second', sequence: 2 },
+        timeoutSeconds: 30,
+        maxAttempts: 1,
+      },
+    ],
+    dependencies: [['dependency-first', 'dependency-second']],
+  });
+  workflowData.workerDependencyVerification = {
+    workflow: workerDependencyWorkflow,
+    versions: { v1: workerDependencyFixture.version },
+    tasks: { v1: workerDependencyFixture.tasks },
   };
 
   const output = {
@@ -409,9 +428,11 @@ async function main() {
     globexWorkflowId: globexWorkflow.id,
     globexV1Id: globexV1.id,
     workerEchoWorkflowId: workerEchoWorkflow.id,
-    workerEchoV1Id: workerEchoV1Published.id,
+    workerEchoV1Id: workerEchoFixture.version.id,
     workerFailureWorkflowId: workerFailureWorkflow.id,
-    workerFailureV1Id: workerFailureV1Published.id,
+    workerFailureV1Id: workerFailureFixture.version.id,
+    workerDependencyWorkflowId: workerDependencyWorkflow.id,
+    workerDependencyV1Id: workerDependencyFixture.version.id,
   }).map(([key, value]) => ({
     key,
     value,
@@ -504,15 +525,83 @@ async function publishVersion(version, publishedAt) {
   });
 }
 
+async function ensurePublishedFixture({
+  workflow,
+  organizationId,
+  publishedAt,
+  specs,
+  dependencies = [],
+}) {
+  // Published versions are immutable. Reuse an existing published version
+  // only when its tasks and dependencies match the fixture; otherwise create
+  // and publish the next version so reruns can upgrade older seed data.
+  const versions = await prisma.workflowVersion.findMany({
+    where: { workflowId: workflow.id, organizationId },
+    orderBy: { versionNumber: 'desc' },
+  });
+  for (const version of versions) {
+    if (version.status !== WorkflowVersionStatus.PUBLISHED) continue;
+    const tasks = await prisma.taskDefinition.findMany({
+      where: { workflowVersionId: version.id },
+    });
+    const dependencyRows = await prisma.taskDependency.findMany({
+      where: { workflowVersionId: version.id },
+      select: { predecessorTaskId: true, dependentTaskId: true },
+    });
+    const tasksByKey = new Map(tasks.map((task) => [task.taskKey, task]));
+    const keysById = new Map(tasks.map((task) => [task.id, task.taskKey]));
+    const existingDependencies = dependencyRows
+      .map(
+        (row) =>
+          `${keysById.get(row.predecessorTaskId)}->${keysById.get(row.dependentTaskId)}`,
+      )
+      .sort();
+    const expectedDependencies = dependencies
+      .map(([predecessor, dependent]) => `${predecessor}->${dependent}`)
+      .sort();
+    const matches =
+      tasks.length === specs.length &&
+      specs.every((spec) => {
+        const task = tasksByKey.get(spec.taskKey);
+        return (
+          task &&
+          task.handlerKey === spec.handlerKey &&
+          JSON.stringify(task.configuration) ===
+            JSON.stringify(spec.configuration)
+        );
+      }) &&
+      existingDependencies.length === expectedDependencies.length &&
+      existingDependencies.every(
+        (dependency, index) => dependency === expectedDependencies[index],
+      );
+    if (matches) {
+      return { version, tasks };
+    }
+  }
+
+  const nextVersionNumber = versions[0]?.versionNumber ?? 0;
+  const version = await ensureVersion({
+    workflow,
+    organizationId,
+    versionNumber: nextVersionNumber + 1,
+    status: WorkflowVersionStatus.PUBLISHED,
+    publishedAt,
+  });
+  const tasks = await ensureTasks(version, specs, dependencies);
+  return {
+    version: await publishVersion(version, publishedAt),
+    tasks,
+  };
+}
+
 async function ensureTasks(version, specs, dependencies = []) {
   const existingCount = await prisma.taskDefinition.count({
     where: { workflowVersionId: version.id },
   });
   if (existingCount > 0) {
-    const existing = await prisma.taskDefinition.findMany({
+    return prisma.taskDefinition.findMany({
       where: { workflowVersionId: version.id },
     });
-    return existing;
   }
 
   if (version.status === WorkflowVersionStatus.PUBLISHED) {
@@ -566,7 +655,7 @@ const linearSpecs = [
     taskKey: 'validate-order',
     name: 'Validate Order',
     description: 'Validate customer, billing, and shipping data.',
-    handlerKey: 'order.validate',
+    handlerKey: 'example.echo',
     configuration: { requireBilling: true },
     timeoutSeconds: 30,
     maxAttempts: 3,
@@ -575,7 +664,7 @@ const linearSpecs = [
     taskKey: 'check-inventory',
     name: 'Check Inventory',
     description: 'Reserve stock for the order.',
-    handlerKey: 'inventory.check',
+    handlerKey: 'example.echo',
     configuration: { warehouse: 'primary' },
     timeoutSeconds: 60,
     maxAttempts: 4,
@@ -584,7 +673,7 @@ const linearSpecs = [
     taskKey: 'process-payment',
     name: 'Process Payment',
     description: 'Capture payment for the order.',
-    handlerKey: 'payment.process',
+    handlerKey: 'example.echo',
     configuration: { currency: 'USD' },
     maxAttempts: 5,
   },
@@ -592,7 +681,7 @@ const linearSpecs = [
     taskKey: 'send-invoice',
     name: 'Send Invoice',
     description: 'Generate and send the invoice.',
-    handlerKey: 'invoice.send',
+    handlerKey: 'example.echo',
     configuration: { format: 'pdf' },
   },
 ];
@@ -634,19 +723,19 @@ async function ensureParallelTasks(version) {
     {
       taskKey: 'fetch-erp',
       name: 'Fetch ERP Inventory',
-      handlerKey: 'inventory.erp.fetch',
+      handlerKey: 'example.echo',
       configuration: { endpoint: 'erp-primary' },
     },
     {
       taskKey: 'fetch-wms',
       name: 'Fetch WMS Inventory',
-      handlerKey: 'inventory.wms.fetch',
+      handlerKey: 'example.echo',
       configuration: { endpoint: 'wms-primary' },
     },
     {
       taskKey: 'merge-inventory',
       name: 'Merge Inventory',
-      handlerKey: 'inventory.merge',
+      handlerKey: 'example.echo',
       configuration: { strategy: 'latest' },
     },
   ];

@@ -1,6 +1,8 @@
 import {
   environmentSchema,
+  schedulerEnvironmentSchema,
   validateEnvironment,
+  validateSchedulerEnvironment,
   validateWorkerEnvironment,
   workerEnvironmentSchema,
 } from './env.validation.js';
@@ -106,7 +108,10 @@ describe('environment configuration', () => {
       WORKER_SHUTDOWN_GRACE_PERIOD_MS: 30_000,
     });
     expect(
-      workerEnvironmentSchema.safeParse({ REDIS_PORT: 'invalid' }).success,
+      workerEnvironmentSchema.safeParse({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/flowforge',
+        REDIS_PORT: 'invalid',
+      }).success,
     ).toBe(false);
     expect(
       validateWorkerEnvironment({
@@ -120,12 +125,55 @@ describe('environment configuration', () => {
     });
     expect(
       workerEnvironmentSchema.safeParse({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/flowforge',
         WORKER_SHUTDOWN_GRACE_PERIOD_MS: '500',
       }).success,
     ).toBe(false);
     expect(
       workerEnvironmentSchema.safeParse({
         DATABASE_URL: 'https://localhost/database',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('validates database and Redis settings for the independent scheduler process', () => {
+    expect(
+      validateSchedulerEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/flowforge',
+        REDIS_HOST: 'redis.internal',
+        REDIS_PORT: '6380',
+        REDIS_PASSWORD: 'secret',
+      }),
+    ).toEqual({
+      DATABASE_URL: 'postgresql://user:password@localhost:5432/flowforge',
+      REDIS_HOST: 'redis.internal',
+      REDIS_PORT: 6380,
+      REDIS_PASSWORD: 'secret',
+      SCHEDULER_POLL_INTERVAL_MS: 5_000,
+      SCHEDULER_BATCH_SIZE: 100,
+      SCHEDULER_SHUTDOWN_GRACE_PERIOD_MS: 30_000,
+    });
+    expect(
+      schedulerEnvironmentSchema.safeParse({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/flowforge',
+        SCHEDULER_POLL_INTERVAL_MS: '500',
+      }).success,
+    ).toBe(false);
+    expect(
+      schedulerEnvironmentSchema.safeParse({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/flowforge',
+        SCHEDULER_SHUTDOWN_GRACE_PERIOD_MS: '500',
+      }).success,
+    ).toBe(false);
+    expect(
+      schedulerEnvironmentSchema.safeParse({
+        DATABASE_URL: 'https://localhost/database',
+      }).success,
+    ).toBe(false);
+    expect(
+      schedulerEnvironmentSchema.safeParse({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/flowforge',
+        REDIS_PORT: 'invalid',
       }).success,
     ).toBe(false);
   });

@@ -2,7 +2,8 @@ import { Module } from '@nestjs/common';
 import { DependencyService } from './dependency.service.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
 
-// DependencyModule groups dependency-evaluation policies used by scheduling.
+// DependencyModule exports dependency-evaluation policy; SchedulerService uses
+// DependencyService to release blocked tasks once all predecessors complete.
 @Module({
   imports: [PrismaModule],
   providers: [DependencyService],

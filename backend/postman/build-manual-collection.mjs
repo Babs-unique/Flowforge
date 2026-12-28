@@ -147,7 +147,7 @@ const collection = {
   info: {
     name: 'FlowForge - Full Manual API Run',
     description:
-      'Sequential Postman Collection Runner checks for the implemented FlowForge API, including scheduler and worker execution through the API and worker processes. Seed fixtures first with npm run seed:manual and keep the API, worker, PostgreSQL, and Redis running. Creates fresh temporary API resources each run; it does not clean them up.',
+      'Sequential Postman Collection Runner checks for the implemented FlowForge API, including scheduler and worker execution through the separate API, scheduler, and worker processes. Seed fixtures first with npm run seed:manual and keep the API, scheduler, worker, PostgreSQL, and Redis running. Creates fresh temporary API resources each run; it does not clean them up.',
     schema:
       'https://schema.getpostman.com/json/collection/v2.1.0/collection.json',
   },
@@ -176,6 +176,7 @@ const collection = {
     'runExecution2Id',
     'workerEchoExecutionId',
     'workerFailureExecutionId',
+    'workerDependencyExecutionId',
     'workerAccessCookie',
     'oldRefreshToken',
     'rotatedRefreshToken',
@@ -888,7 +889,7 @@ pm.expect(data.initialVersion.status).to.eql("DRAFT");
             taskKey: 'validate-request',
             name: 'Validate Request',
             description: 'Check the request payload.',
-            handlerKey: 'request.validate',
+            handlerKey: 'example.echo',
             configuration: { schema: 'order-v1' },
             timeoutSeconds: 30,
             maxAttempts: 3,
@@ -911,7 +912,7 @@ pm.expect(data.initialVersion.status).to.eql("DRAFT");
           body: {
             taskKey: 'process-request',
             name: 'Process Request',
-            handlerKey: 'request.process',
+            handlerKey: 'example.echo',
             configuration: { mode: 'safe' },
             timeoutSeconds: 90,
             maxAttempts: 5,
@@ -1447,11 +1448,16 @@ pm.expect(creationOutbox).to.exist;
           test: fail(404),
         },
       ),
-      request('Login seeded Owner B for execution isolation check', 'POST', '/auth/login', {
-        status: 200,
-        body: { email: '{{ownerBEmail}}', password: '{{password}}' },
-        test: ok(200),
-      }),
+      request(
+        'Login seeded Owner B for execution isolation check',
+        'POST',
+        '/auth/login',
+        {
+          status: 200,
+          body: { email: '{{ownerBEmail}}', password: '{{password}}' },
+          test: ok(200),
+        },
+      ),
       request(
         'Non-member cannot read another organization execution',
         'GET',
@@ -1526,8 +1532,9 @@ pm.expect(task.taskDefinition.taskKey).to.eql("missing-handler");
 pm.expect(task.status).to.eql("FAILED");
 pm.expect(task.attemptCount).to.eql(1);
 pm.expect(task.result).to.eql(null);
-pm.expect(task.error.name).to.eql("UnknownTaskHandlerError");
-pm.expect(task.error.message).to.include("missing.handler");
+pm.expect(task.taskDefinition.handlerKey).to.eql("example.fail");
+pm.expect(task.error.name).to.eql("ExampleTaskFailureError");
+pm.expect(task.error.message).to.include("failed as configured");
 pm.expect(task.startedAt).to.be.a("string");
 pm.expect(task.completedAt).to.be.a("string");
 pm.expect(task.attempts).to.have.length(1);
@@ -1538,13 +1545,80 @@ pm.expect(attempt.workerId).to.be.a("string");
 pm.expect(attempt.lastHeartbeatAt).to.be.a("string");
 pm.expect(attempt.completedAt).to.be.a("string");
 pm.expect(attempt.result).to.eql(null);
-pm.expect(attempt.error.name).to.eql("UnknownTaskHandlerError");
-pm.expect(attempt.error.message).to.include("missing.handler");
+pm.expect(attempt.error.name).to.eql("ExampleTaskFailureError");
+pm.expect(attempt.error.message).to.include("failed as configured");
 const dispatchOutbox = data.outbox.filter((item) => item.eventType === "task.execution.dispatch");
 pm.expect(dispatchOutbox).to.have.length(1);
 pm.expect(dispatchOutbox[0].status).to.eql("PUBLISHED");
 pm.expect(dispatchOutbox[0].attempts).to.be.at.least(1);
 pm.expect(dispatchOutbox[0].publishedAt).to.be.a("string");
+`),
+          ),
+        },
+      ),
+      request(
+        'Start execution on worker dependency workflow',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerDependencyWorkflowId}}/executions',
+        {
+          status: 201,
+          body: { input: { requestId: 'worker-dependency-{{runId}}' } },
+          test: ok(
+            201,
+            captureData(`
+pm.collectionVariables.set("workerDependencyExecutionId", data.id);
+pm.expect(data.status).to.eql("PENDING");
+pm.expect(data.workflowVersionId).to.eql(pm.environment.get("workerDependencyV1Id"));
+pm.expect(data.taskExecutions).to.have.length(2);
+pm.expect(data.taskExecutions.every((item) => item.status === "BLOCKED" && item.attemptCount === 0)).to.eql(true);
+`),
+          ),
+        },
+      ),
+      request(
+        'Poll dependency execution until the successor completes',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerDependencyWorkflowId}}/executions/{{workerDependencyExecutionId}}',
+        {
+          status: 200,
+          test: pollExecutionScript({
+            workflowVariable: 'workerDependencyWorkflowId',
+            executionVariable: 'workerDependencyExecutionId',
+            expectedStatus: 'COMPLETED',
+            testName:
+              'Scheduler releases the blocked successor after its predecessor completes',
+          }),
+        },
+      ),
+      request(
+        'Verify successor started only after predecessor completed',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerDependencyWorkflowId}}/executions/{{workerDependencyExecutionId}}',
+        {
+          status: 200,
+          test: ok(
+            200,
+            captureData(`
+pm.expect(data.status).to.eql("COMPLETED");
+pm.expect(data.taskExecutions).to.have.length(2);
+const first = data.taskExecutions.find((task) => task.taskDefinition.taskKey === "dependency-first");
+const second = data.taskExecutions.find((task) => task.taskDefinition.taskKey === "dependency-second");
+pm.expect(first).to.exist;
+pm.expect(second).to.exist;
+for (const task of data.taskExecutions) {
+  pm.expect(task.status).to.eql("COMPLETED");
+  pm.expect(task.attemptCount).to.eql(1);
+  pm.expect(task.startedAt).to.be.a("string");
+  pm.expect(task.completedAt).to.be.a("string");
+  pm.expect(task.attempts).to.have.length(1);
+  pm.expect(task.attempts[0].status).to.eql("COMPLETED");
+}
+pm.expect(first.result).to.eql({ message: "first", sequence: 1 });
+pm.expect(second.result).to.eql({ message: "second", sequence: 2 });
+pm.expect(Date.parse(second.startedAt)).to.be.at.least(Date.parse(first.completedAt));
+const dispatchOutbox = data.outbox.filter((item) => item.eventType === "task.execution.dispatch");
+pm.expect(dispatchOutbox).to.have.length(2);
+pm.expect(dispatchOutbox.every((item) => item.status === "PUBLISHED" && item.attempts >= 1 && item.publishedAt !== null)).to.eql(true);
 `),
           ),
         },

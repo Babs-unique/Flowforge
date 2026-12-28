@@ -18,6 +18,10 @@ export class TaskHandlerRegistry {
     this.handlers.set(handler.handlerKey, handler);
   }
 
+  has(handlerKey: string): boolean {
+    return this.handlers.has(handlerKey);
+  }
+
   resolve(handlerKey: string): TaskHandler {
     const handler = this.handlers.get(handlerKey);
     if (!handler) {

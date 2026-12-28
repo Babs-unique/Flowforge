@@ -1,6 +1,16 @@
 import { z } from 'zod';
 
 const optionalPort = z.coerce.number().int().min(1).max(65535).optional();
+const databaseUrl = z
+  .string()
+  .url()
+  .refine(
+    (value) => ['postgres:', 'postgresql:'].includes(new URL(value).protocol),
+    { message: 'must be a valid PostgreSQL connection URL' },
+  );
+const redisHost = z.string().min(1).optional();
+const redisPort = optionalPort;
+const redisPassword = z.string().min(1).optional();
 const jwtSecret = z
   .string()
   .refine((value) => Buffer.byteLength(value, 'utf8') >= 32, {
@@ -63,24 +73,15 @@ export const environmentSchema = z
     PORT: z.coerce.number().int().min(1).max(65535).default(3000),
     SCHEDULER_POLL_INTERVAL_MS: z.coerce.number().int().min(1000).default(5000),
     SCHEDULER_BATCH_SIZE: z.coerce.number().int().min(1).default(100),
-    DATABASE_URL: z
-      .string()
-      .url()
-      .refine(
-        (value) =>
-          ['postgres:', 'postgresql:'].includes(new URL(value).protocol),
-        {
-          message: 'must be a valid PostgreSQL connection URL',
-        },
-      ),
+    DATABASE_URL: databaseUrl,
     DB_HOST: z.string().min(1).optional(),
     DB_PORT: optionalPort,
     DB_USER: z.string().min(1).optional(),
     DB_PASSWORD: z.string().min(1).optional(),
     DB_NAME: z.string().min(1).optional(),
-    REDIS_HOST: z.string().min(1).optional(),
-    REDIS_PORT: optionalPort,
-    REDIS_PASSWORD: z.string().min(1).optional(),
+    REDIS_HOST: redisHost,
+    REDIS_PORT: redisPort,
+    REDIS_PASSWORD: redisPassword,
     OBSERVE_APP_KEY: z.string().trim().min(1).optional(),
     OBSERVE_APP_SECRET: z.string().trim().min(1).optional(),
     JWT_ACCESS_SECRET: jwtSecret,
@@ -155,16 +156,27 @@ export const workerEnvironmentSchema = z.object({
     .min(1_000)
     .max(300_000)
     .default(30_000),
-  DATABASE_URL: z
-    .string()
-    .url()
-    .refine(
-      (value) => ['postgres:', 'postgresql:'].includes(new URL(value).protocol),
-      { message: 'must be a valid PostgreSQL connection URL' },
-    ),
-  REDIS_HOST: z.string().min(1).optional(),
-  REDIS_PORT: optionalPort,
-  REDIS_PASSWORD: z.string().min(1).optional(),
+  DATABASE_URL: databaseUrl,
+  REDIS_HOST: redisHost,
+  REDIS_PORT: redisPort,
+  REDIS_PASSWORD: redisPassword,
+});
+
+// The standalone scheduler needs database and Redis access plus its batch,
+// polling, and bounded shutdown settings; it does not require API secrets.
+export const schedulerEnvironmentSchema = z.object({
+  SCHEDULER_POLL_INTERVAL_MS: z.coerce.number().int().min(1_000).default(5_000),
+  SCHEDULER_BATCH_SIZE: z.coerce.number().int().min(1).default(100),
+  SCHEDULER_SHUTDOWN_GRACE_PERIOD_MS: z.coerce
+    .number()
+    .int()
+    .min(1_000)
+    .max(300_000)
+    .default(30_000),
+  DATABASE_URL: databaseUrl,
+  REDIS_HOST: redisHost,
+  REDIS_PORT: redisPort,
+  REDIS_PASSWORD: redisPassword,
 });
 
 export function validateEnvironment(environment: Record<string, unknown>) {
@@ -175,6 +187,12 @@ export function validateWorkerEnvironment(
   environment: Record<string, unknown>,
 ) {
   return workerEnvironmentSchema.parse(environment);
+}
+
+export function validateSchedulerEnvironment(
+  environment: Record<string, unknown>,
+) {
+  return schedulerEnvironmentSchema.parse(environment);
 }
 
 function parseDurationSeconds(value: string): number {

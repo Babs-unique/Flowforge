@@ -105,6 +105,7 @@ describe('WorkerProcessor', () => {
     expect(taskExecutions.claim).toHaveBeenCalledWith(
       taskExecutionId,
       'worker-test-1',
+      expect.any(Function),
     );
     expect(heartbeats.start).toHaveBeenCalledWith(
       taskExecutionId,
@@ -235,6 +236,84 @@ describe('WorkerProcessor', () => {
     expect(heartbeatSession.stop).toHaveBeenCalled();
   });
 
+  it('defers incompatible queued work without claiming or failing it', async () => {
+    const taskExecutions = {
+      claim: vi.fn().mockResolvedValue({
+        claimed: false,
+        reason: 'unsupported-handler',
+        handlerKey: 'missing.handler',
+      }),
+    };
+    const handlers = { has: vi.fn().mockReturnValue(false), resolve: vi.fn() };
+    const { processor, heartbeats } = createProcessor(taskExecutions, handlers);
+    const moveToDelayed = vi.fn().mockResolvedValue(undefined);
+    const incompatibleJob = {
+      ...job(TASK_EXECUTION_JOB, { taskExecutionId }),
+      token: 'worker-token',
+      moveToDelayed,
+    } as unknown as Job;
+
+    await expect(processor.process(incompatibleJob)).rejects.toMatchObject({
+      name: 'DelayedError',
+    });
+
+    expect(taskExecutions.claim).toHaveBeenCalledWith(
+      taskExecutionId,
+      'worker-test-1',
+      expect.any(Function),
+    );
+    expect(handlers.resolve).not.toHaveBeenCalled();
+    expect(heartbeats.start).not.toHaveBeenCalled();
+    expect(moveToDelayed).toHaveBeenCalledWith(
+      expect.any(Number),
+      'worker-token',
+    );
+  });
+
+  it('passes registered handler compatibility into the claim', async () => {
+    const taskExecutions = {
+      claim: vi.fn().mockResolvedValue(claimedResult()),
+      complete: vi.fn().mockResolvedValue(true),
+      fail: vi.fn(),
+    };
+    const handlers = {
+      has: vi.fn().mockReturnValue(true),
+      resolve: vi
+        .fn()
+        .mockReturnValue({ handle: vi.fn().mockResolvedValue({ ok: true }) }),
+    };
+    const { processor } = createProcessor(taskExecutions, handlers);
+
+    await processor.process(
+      job(TASK_EXECUTION_JOB, { taskExecutionId }) as Job,
+    );
+
+    const checkHandler = taskExecutions.claim.mock.calls[0]?.[2] as (
+      key: string,
+    ) => boolean;
+    expect(checkHandler('echo')).toBe(true);
+    expect(handlers.has).toHaveBeenCalledWith('echo');
+  });
+
+  it('fails an incompatible job without a queue token instead of claiming it', async () => {
+    const taskExecutions = {
+      claim: vi.fn().mockResolvedValue({
+        claimed: false,
+        reason: 'unsupported-handler',
+        handlerKey: 'missing.handler',
+      }),
+    };
+    const handlers = { has: vi.fn().mockReturnValue(false), resolve: vi.fn() };
+    const { processor } = createProcessor(taskExecutions, handlers);
+
+    await expect(
+      processor.process(job(TASK_EXECUTION_JOB, { taskExecutionId }) as Job),
+    ).rejects.toThrow(
+      'No task handler is registered for key "missing.handler"',
+    );
+    expect(handlers.resolve).not.toHaveBeenCalled();
+  });
+
   it('safely ignores a task execution that could not be claimed', async () => {
     const taskExecutions = {
       claim: vi
@@ -251,6 +330,7 @@ describe('WorkerProcessor', () => {
     expect(taskExecutions.claim).toHaveBeenCalledWith(
       taskExecutionId,
       'worker-test-1',
+      expect.any(Function),
     );
     expect(heartbeats.start).not.toHaveBeenCalled();
   });

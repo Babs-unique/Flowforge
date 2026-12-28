@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import {
   DependencyCondition,
   TaskExecutionStatus,
+  WorkflowExecutionStatus,
 } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
@@ -19,13 +20,18 @@ export class DependencyService {
           workflowVersionId: true,
           status: true,
           taskDefinitionId: true,
+          workflowExecution: { select: { status: true } },
         },
       });
 
       if (!taskExecution) {
         throw new NotFoundException('Task execution not found');
       }
-      if (taskExecution.status !== TaskExecutionStatus.BLOCKED) {
+      if (
+        taskExecution.status !== TaskExecutionStatus.BLOCKED ||
+        taskExecution.workflowExecution.status !==
+          WorkflowExecutionStatus.RUNNING
+      ) {
         return false;
       }
 

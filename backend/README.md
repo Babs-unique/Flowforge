@@ -92,6 +92,21 @@ execution-capable worker until it has the atomic `QUEUED` to `RUNNING` claim.
 `npm run build` generates the Prisma Client automatically. Add models to the
 Prisma schema and generate a new migration before applying schema changes.
 
+## Scheduler process
+
+Run the scheduler independently from the API and worker with
+`npm run start:scheduler`, or use `npm run start:scheduler:dev` during
+development. It is a standalone NestJS application context that owns the
+outbox publisher and execution reconciliation cron jobs, using the shared
+PostgreSQL and Redis settings. The API only records executions and outbox rows;
+it does not register scheduler cron jobs or import the scheduler module, so
+each process can be started, scaled, and restarted separately. The scheduler
+does not require API secrets; configure `DATABASE_URL`, the `REDIS_*` settings,
+and optionally `SCHEDULER_POLL_INTERVAL_MS`, `SCHEDULER_BATCH_SIZE`, and
+`SCHEDULER_SHUTDOWN_GRACE_PERIOD_MS` (default `30000`, allowed range `1000` to
+`300000`). SIGTERM and SIGINT stop new cron cycles, wait for the active cycle to
+drain within the grace period, and then close database and Redis connections.
+
 ## Worker process
 
 Run the BullMQ consumer independently from the API with `npm run start:worker`
@@ -105,7 +120,28 @@ every 10 seconds. SIGTERM and SIGINT ask Nest to stop taking jobs and drain
 active handlers. `WORKER_SHUTDOWN_GRACE_PERIOD_MS` sets the shutdown deadline in
 milliseconds (default `30000`, allowed range `1000` to `300000`). If a handler
 exceeds the deadline, the process exits without persisting a false task result.
-Automatic retry and stale-worker recovery are not implemented.
+
+The worker checks handler compatibility inside the claim transaction before
+creating an attempt. If no registered handler matches the job's `handlerKey`,
+the claim rolls back, the task remains `QUEUED`, and the BullMQ job is delayed
+for retry so it can resume after a worker with the handler starts. This is
+enforced per claim rather than at worker startup, so a published workflow that
+references an unregistered handler does not prevent the worker from consuming
+compatible work.
+
+Automatic retry and automatic stale-worker recovery are not implemented. If a
+worker process exits or loses persistence after claiming a task, the task and
+attempt remain `RUNNING`. After confirming the exact attempt is abandoned,
+reconcile it without re-running its handler:
+
+```bash
+npm run worker:reconcile-attempt -- <taskExecutionId> <attemptNumber> "reason"
+```
+
+This atomically marks the matching running task `FAILED` and its attempt
+`TIMED_OUT` with an `OrphanedTaskAttemptError`; the scheduler then fails the
+workflow execution on its next cycle. It refuses to act if the task or attempt
+no longer matches, so late terminal writes cannot overwrite a completed task.
 
 ## Manual API checks
 
@@ -113,12 +149,15 @@ The checked-in Postman collection is generated from
 `postman/build-manual-collection.mjs`. Run `npm run postman:build` after editing
 the generator. Start PostgreSQL, Redis, and the API, then run
 `npm run seed:manual` followed by `npm run postman:test` to run the existing
-collection with Newman. Start the API and the worker process first, along with
-PostgreSQL and Redis, because the collection also polls scheduler and worker
-execution outcomes. The environment defaults to port `3030`; update
-`baseUrl` in `test-data/manual-api.postman_environment.json` if the API uses a
-different `PORT`. Each run creates fresh temporary users, organizations,
-workflows, and executions, and does not delete them.
+collection with Newman. Start the API, scheduler, and worker processes first,
+along with PostgreSQL and Redis, because the collection also polls scheduler
+and worker execution outcomes. Use `npm run start:scheduler` and
+`npm run start:worker` (or their `:dev` variants) in separate terminals. The
+environment defaults to port `3030`; after seeding, update both `baseUrl` and
+`noCookieBaseUrl` in `test-data/manual-api.postman_environment.json` if the API
+uses a different `PORT`. Keep `localhost` and `127.0.0.1` as distinct hosts so cookie-dependent
+and cookie-isolated checks remain separate. Each run creates fresh temporary
+users, organizations, workflows, and executions, and does not delete them.
 
 ## Authentication configuration
 
@@ -220,8 +259,9 @@ by dependencies or task executions.
 - `PATCH /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks/:taskId`
 - `DELETE /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks/:taskId`
 
-`handlerKey` is an identifier only; handler registration and DAG scheduling are
-not implemented. Dependency graph validation runs when a version is published.
+`handlerKey` identifies the handler the worker resolves at claim time; jobs
+whose key is unregistered remain queued and are retried without creating a
+failed attempt. Dependency graph validation runs when a version is published.
 
 OWNER and ADMIN can also create, update, and delete task dependencies in a
 DRAFT version. Both referenced tasks must belong to that version; duplicate

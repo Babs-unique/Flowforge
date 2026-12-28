@@ -30,7 +30,19 @@ export type TaskClaimResult =
       handlerKey: string;
       configuration: Prisma.JsonValue;
     }
-  | { claimed: false; reason: 'task-not-claimable' };
+  | { claimed: false; reason: 'task-not-claimable' }
+  | {
+      claimed: false;
+      reason: 'unsupported-handler';
+      handlerKey: string;
+    };
+
+class UnsupportedTaskHandlerClaim extends Error {
+  constructor(readonly handlerKey: string) {
+    super(`No task handler is registered for key "${handlerKey}"`);
+    this.name = UnsupportedTaskHandlerClaim.name;
+  }
+}
 
 @Injectable()
 export class TaskExecutionService {
@@ -39,73 +51,96 @@ export class TaskExecutionService {
   async claim(
     taskExecutionId: string,
     workerId: string,
+    isHandlerSupported: (handlerKey: string) => boolean = () => true,
   ): Promise<TaskClaimResult> {
-    // Claim, worker registration, and attempt creation share one transaction so
-    // a task cannot become RUNNING without an identifiable active attempt.
-    return this.prisma.$transaction(async (transaction) => {
-      const startedAt = new Date();
-      const result = await transaction.taskExecution.updateMany({
-        where: {
-          id: taskExecutionId,
-          status: TaskExecutionStatus.QUEUED,
-          workflowExecution: {
-            is: { status: WorkflowExecutionStatus.RUNNING },
+    // Claim, handler compatibility, worker registration, and attempt creation
+    // share one transaction so incompatible work is rolled back instead of
+    // becoming a terminal failure produced by the wrong worker build.
+    try {
+      return await this.prisma.$transaction(async (transaction) => {
+        const startedAt = new Date();
+        const result = await transaction.taskExecution.updateMany({
+          where: {
+            id: taskExecutionId,
+            status: TaskExecutionStatus.QUEUED,
+            workflowExecution: {
+              is: { status: WorkflowExecutionStatus.RUNNING },
+            },
           },
-        },
-        data: {
-          status: TaskExecutionStatus.RUNNING,
-          startedAt,
-          attemptCount: { increment: 1 },
-        },
+          data: {
+            status: TaskExecutionStatus.RUNNING,
+            startedAt,
+            attemptCount: { increment: 1 },
+          },
+        });
+        if (result.count !== 1) {
+          return { claimed: false, reason: 'task-not-claimable' };
+        }
+
+        const taskExecution = await transaction.taskExecution.findUniqueOrThrow(
+          {
+            where: { id: taskExecutionId },
+            select: {
+              attemptCount: true,
+              taskDefinition: {
+                select: { handlerKey: true, configuration: true },
+              },
+            },
+          },
+        );
+        if (!isHandlerSupported(taskExecution.taskDefinition.handlerKey)) {
+          throw new UnsupportedTaskHandlerClaim(
+            taskExecution.taskDefinition.handlerKey,
+          );
+        }
+
+        await transaction.worker.upsert({
+          where: { workerId },
+          create: {
+            workerId,
+            status: WorkerStatus.ONLINE,
+            lastHeartbeatAt: startedAt,
+          },
+          update: {
+            status: WorkerStatus.ONLINE,
+            lastHeartbeatAt: startedAt,
+          },
+        });
+
+        const attempt = await transaction.taskAttempt.create({
+          data: {
+            taskExecutionId,
+            attemptNumber: taskExecution.attemptCount,
+            status: TaskAttemptStatus.RUNNING,
+            startedAt,
+            lastHeartbeatAt: startedAt,
+            workerId,
+          },
+          select: {
+            id: true,
+            attemptNumber: true,
+            status: true,
+            startedAt: true,
+          },
+        });
+
+        return {
+          claimed: true,
+          attempt,
+          handlerKey: taskExecution.taskDefinition.handlerKey,
+          configuration: taskExecution.taskDefinition.configuration,
+        };
       });
-      if (result.count !== 1) {
-        return { claimed: false, reason: 'task-not-claimable' };
+    } catch (error) {
+      if (error instanceof UnsupportedTaskHandlerClaim) {
+        return {
+          claimed: false,
+          reason: 'unsupported-handler',
+          handlerKey: error.handlerKey,
+        };
       }
-
-      await transaction.worker.upsert({
-        where: { workerId },
-        create: {
-          workerId,
-          status: WorkerStatus.ONLINE,
-          lastHeartbeatAt: startedAt,
-        },
-        update: {
-          status: WorkerStatus.ONLINE,
-          lastHeartbeatAt: startedAt,
-        },
-      });
-
-      const taskExecution = await transaction.taskExecution.findUniqueOrThrow({
-        where: { id: taskExecutionId },
-        select: {
-          attemptCount: true,
-          taskDefinition: { select: { handlerKey: true, configuration: true } },
-        },
-      });
-      const attempt = await transaction.taskAttempt.create({
-        data: {
-          taskExecutionId,
-          attemptNumber: taskExecution.attemptCount,
-          status: TaskAttemptStatus.RUNNING,
-          startedAt,
-          lastHeartbeatAt: startedAt,
-          workerId,
-        },
-        select: {
-          id: true,
-          attemptNumber: true,
-          status: true,
-          startedAt: true,
-        },
-      });
-
-      return {
-        claimed: true,
-        attempt,
-        handlerKey: taskExecution.taskDefinition.handlerKey,
-        configuration: taskExecution.taskDefinition.configuration,
-      };
-    });
+      throw error;
+    }
   }
 
   async heartbeat(
@@ -187,6 +222,65 @@ export class TaskExecutionService {
           data: {
             status: TaskAttemptStatus.COMPLETED,
             result: persistedResult,
+            completedAt,
+          },
+        });
+        if (attemptUpdate.count !== 1) {
+          throw new TaskLifecycleWriteConflictError();
+        }
+
+        return true;
+      });
+    } catch (error) {
+      if (error instanceof TaskLifecycleWriteConflictError) return false;
+      throw error;
+    }
+  }
+
+  async reconcileOrphanedAttempt(
+    taskExecutionId: string,
+    attemptNumber: number,
+    reason: string,
+  ): Promise<boolean> {
+    if (!Number.isInteger(attemptNumber) || attemptNumber < 1) {
+      throw new RangeError('attemptNumber must be a positive integer');
+    }
+    const completedAt = new Date();
+    const persistedError: Prisma.InputJsonObject = {
+      name: 'OrphanedTaskAttemptError',
+      message: sanitizeText(
+        `Orphaned attempt ${attemptNumber} reconciled: ${reason}`,
+        'Orphaned task attempt reconciled',
+      ),
+    };
+
+    // Retire only the exact running attempt observed by the operator. The
+    // handler is never re-run because its side effects are unknown.
+    try {
+      return await this.prisma.$transaction(async (transaction) => {
+        const taskUpdate = await transaction.taskExecution.updateMany({
+          where: {
+            id: taskExecutionId,
+            status: TaskExecutionStatus.RUNNING,
+            attemptCount: attemptNumber,
+          },
+          data: {
+            status: TaskExecutionStatus.FAILED,
+            error: persistedError,
+            completedAt,
+          },
+        });
+        if (taskUpdate.count !== 1) return false;
+
+        const attemptUpdate = await transaction.taskAttempt.updateMany({
+          where: {
+            taskExecutionId,
+            attemptNumber,
+            status: TaskAttemptStatus.RUNNING,
+          },
+          data: {
+            status: TaskAttemptStatus.TIMED_OUT,
+            error: persistedError,
             completedAt,
           },
         });

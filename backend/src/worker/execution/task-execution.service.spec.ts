@@ -139,6 +139,24 @@ describe('TaskExecutionService', () => {
     expect(transaction.worker.upsert).not.toHaveBeenCalled();
   });
 
+  it('rolls back the claim and reports an unsupported handler before creating an attempt', async () => {
+    const { service, prisma, transaction } = createService({ attemptCount: 1 });
+
+    await expect(
+      service.claim('task-execution-id', 'worker-1', () => false),
+    ).resolves.toEqual({
+      claimed: false,
+      reason: 'unsupported-handler',
+      handlerKey: 'test-handler',
+    });
+
+    expect(prisma.$transaction).toHaveBeenCalledOnce();
+    expect(transaction.taskExecution.updateMany).toHaveBeenCalledOnce();
+    expect(transaction.taskExecution.findUniqueOrThrow).toHaveBeenCalledOnce();
+    expect(transaction.worker.upsert).not.toHaveBeenCalled();
+    expect(transaction.taskAttempt.create).not.toHaveBeenCalled();
+  });
+
   it('does not create an attempt when the task is already running', async () => {
     const { service, transaction } = createService({ claimCounts: [0] });
 
@@ -237,6 +255,86 @@ describe('TaskExecutionService', () => {
         completedAt: expect.any(Date),
       },
     });
+  });
+
+  it('retires an exact orphaned running attempt as failed without re-running the handler', async () => {
+    const { service, prisma, transaction } = createService({
+      completionCounts: [1],
+    });
+
+    await expect(
+      service.reconcileOrphanedAttempt(
+        'task-execution-id',
+        2,
+        'worker exited before persisting',
+      ),
+    ).resolves.toBe(true);
+
+    expect(prisma.$transaction).toHaveBeenCalledOnce();
+    expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'task-execution-id',
+        status: TaskExecutionStatus.RUNNING,
+        attemptCount: 2,
+      },
+      data: {
+        status: TaskExecutionStatus.FAILED,
+        error: {
+          name: 'OrphanedTaskAttemptError',
+          message:
+            'Orphaned attempt 2 reconciled: worker exited before persisting',
+        },
+        completedAt: expect.any(Date),
+      },
+    });
+    expect(transaction.taskAttempt.updateMany).toHaveBeenCalledWith({
+      where: {
+        taskExecutionId: 'task-execution-id',
+        attemptNumber: 2,
+        status: TaskAttemptStatus.RUNNING,
+      },
+      data: {
+        status: TaskAttemptStatus.TIMED_OUT,
+        error: {
+          name: 'OrphanedTaskAttemptError',
+          message:
+            'Orphaned attempt 2 reconciled: worker exited before persisting',
+        },
+        completedAt: expect.any(Date),
+      },
+    });
+  });
+
+  it('does not retire an attempt that is no longer the exact running attempt', async () => {
+    const { service, transaction } = createService({ completionCounts: [0] });
+
+    await expect(
+      service.reconcileOrphanedAttempt('task-execution-id', 1, 'late'),
+    ).resolves.toBe(false);
+
+    expect(transaction.taskAttempt.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rolls back orphan reconciliation when the exact attempt is no longer running', async () => {
+    const { service, transaction } = createService({
+      completionCounts: [1],
+      attemptUpdateCounts: [0],
+    });
+
+    await expect(
+      service.reconcileOrphanedAttempt('task-execution-id', 1, 'late'),
+    ).resolves.toBe(false);
+
+    expect(transaction.taskAttempt.updateMany).toHaveBeenCalledOnce();
+  });
+
+  it('rejects invalid orphan reconciliation attempt numbers', async () => {
+    const { service, prisma } = createService();
+
+    await expect(
+      service.reconcileOrphanedAttempt('task-execution-id', 0, 'invalid'),
+    ).rejects.toBeInstanceOf(RangeError);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
   it('persists a sanitized handler error and fails both records transactionally', async () => {

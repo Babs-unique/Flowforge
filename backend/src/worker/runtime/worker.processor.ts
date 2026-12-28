@@ -1,5 +1,6 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Injectable, Logger } from '@nestjs/common';
+import { DelayedError } from 'bullmq';
 import type { Job } from 'bullmq';
 import {
   TASK_EXECUTION_JOB,
@@ -20,6 +21,7 @@ export interface TaskExecutionJobPayload {
 
 const taskExecutionIdPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const unsupportedHandlerDelayMs = 30_000;
 
 export function validateTaskExecutionJob(
   job: Pick<Job, 'name' | 'data'>,
@@ -69,8 +71,26 @@ export class WorkerProcessor extends WorkerHost {
     const claim = await this.taskExecutions.claim(
       taskExecutionId,
       this.workerIdentity.workerId,
+      (handlerKey) => this.handlers.has(handlerKey),
     );
     if (!claim.claimed) {
+      if (claim.reason === 'unsupported-handler') {
+        this.logger.error(
+          `Deferring task execution ${taskExecutionId}: no handler registered for "${claim.handlerKey}"`,
+        );
+        if (!job.token) {
+          throw new Error(
+            `No task handler is registered for key "${claim.handlerKey}"`,
+          );
+        }
+        // Leave the task QUEUED and revisit after the worker is restarted with
+        // the missing handler registered, instead of failing the workflow.
+        await job.moveToDelayed(
+          Date.now() + unsupportedHandlerDelayMs,
+          job.token,
+        );
+        throw new DelayedError();
+      }
       this.logger.warn(
         `Ignored task execution ${taskExecutionId}: ${claim.reason}`,
       );

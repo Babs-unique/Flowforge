@@ -6,6 +6,7 @@ import { validateWorkerEnvironment } from '../config/env.validation.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
 import { TASK_EXECUTION_QUEUE } from '../scheduler/scheduler.constants.js';
 import { ExampleTaskHandler } from './handlers/example-task.handler.js';
+import { ExampleFailureHandler } from './handlers/example-failure.handler.js';
 import { TaskHandlerRegistry } from './handlers/task-handler-registry.service.js';
 import { TaskExecutionService } from './execution/task-execution.service.js';
 import { TaskHeartbeatService } from './execution/task-heartbeat.service.js';
@@ -36,12 +37,17 @@ import { WorkerShutdownService } from './runtime/worker-shutdown.service.js';
     WorkerIdentityService,
     WorkerShutdownService,
     ExampleTaskHandler,
+    ExampleFailureHandler,
     {
       provide: TaskHandlerRegistry,
-      inject: [ExampleTaskHandler],
-      useFactory: (exampleHandler: ExampleTaskHandler) => {
+      inject: [ExampleTaskHandler, ExampleFailureHandler],
+      useFactory: (
+        exampleHandler: ExampleTaskHandler,
+        failureHandler: ExampleFailureHandler,
+      ) => {
         const registry = new TaskHandlerRegistry();
         registry.register(exampleHandler);
+        registry.register(failureHandler);
         return registry;
       },
     },
