@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Param,
@@ -29,5 +30,20 @@ export class ExecutionsController {
     @Body() dto: CreateExecutionDto,
   ) {
     return this.executions.create(organizationId, workflowId, user.id, dto);
+  }
+
+  @Get(':executionId')
+  get(
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
+    @Param('workflowId', ParseUUIDPipe) workflowId: string,
+    @Param('executionId', ParseUUIDPipe) executionId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.executions.get(
+      organizationId,
+      workflowId,
+      executionId,
+      user.id,
+    );
   }
 }

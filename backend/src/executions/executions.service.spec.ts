@@ -240,4 +240,95 @@ describe('ExecutionsService', () => {
     });
     expect(transaction.workflowVersion.findFirst).toHaveBeenCalledOnce();
   });
+
+  it('returns an execution scoped to the organization and workflow with attempts and outbox rows', async () => {
+    const organizationMember = { findUnique: vi.fn().mockResolvedValue({ id: 'membership-id' }) };
+    const workflowExecution = {
+      findFirst: vi.fn().mockResolvedValue({
+        id: 'execution-id',
+        organizationId: 'org-id',
+        workflowVersionId: 'version-id',
+        status: WorkflowExecutionStatus.COMPLETED,
+        taskExecutions: [
+          {
+            id: 'task-execution-id',
+            attempts: [{ id: 'attempt-id', attemptNumber: 1 }],
+          },
+        ],
+      }),
+    };
+    const outbox = {
+      findMany: vi.fn().mockResolvedValue([
+        { id: 'outbox-id', status: 'PUBLISHED' },
+      ]),
+    };
+    const prisma = {
+      organizationMember,
+      workflowExecution,
+      outbox,
+    };
+    const service = new ExecutionsService(prisma as unknown as PrismaService);
+
+    const result = await service.get(
+      'org-id',
+      'workflow-id',
+      'execution-id',
+      'user-id',
+    );
+
+    expect(organizationMember.findUnique).toHaveBeenCalledWith({
+      where: {
+        userId_organizationId: { userId: 'user-id', organizationId: 'org-id' },
+      },
+      select: { id: true },
+    });
+    expect(workflowExecution.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: 'execution-id',
+          organizationId: 'org-id',
+          workflowVersion: { workflowId: 'workflow-id' },
+        },
+      }),
+    );
+    expect(outbox.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          OR: [
+            { aggregateType: 'WorkflowExecution', aggregateId: 'execution-id' },
+            {
+              aggregateType: 'TaskExecution',
+              aggregateId: { in: ['task-execution-id'] },
+            },
+          ],
+        },
+      }),
+    );
+    expect(result).toMatchObject({
+      id: 'execution-id',
+      outbox: [{ id: 'outbox-id', status: 'PUBLISHED' }],
+    });
+  });
+
+  it('rejects execution reads for non-members and unknown executions', async () => {
+    const prisma = {
+      organizationMember: { findUnique: vi.fn().mockResolvedValue(null) },
+      workflowExecution: { findFirst: vi.fn() },
+      outbox: { findMany: vi.fn() },
+    };
+    const service = new ExecutionsService(prisma as unknown as PrismaService);
+    await expect(
+      service.get('foreign-org-id', 'workflow-id', 'execution-id', 'user-id'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.workflowExecution.findFirst).not.toHaveBeenCalled();
+
+    prisma.organizationMember.findUnique.mockResolvedValue({
+      id: 'membership-id',
+    });
+    prisma.workflowExecution.findFirst.mockResolvedValue(null);
+    await expect(
+      service.get('org-id', 'workflow-id', 'missing-id', 'user-id'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.outbox.findMany).not.toHaveBeenCalled();
+  });
 });

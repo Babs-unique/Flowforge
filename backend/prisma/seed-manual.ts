@@ -283,6 +283,89 @@ async function main() {
     tasks: { v1: globexTasks },
   };
 
+  const workerEchoWorkflow = await ensureWorkflow(
+    orgA.id,
+    'Worker Echo Verification',
+    'Published parallel tasks handled by the registered example.echo worker handler.',
+  );
+  const workerEchoV1 = await ensureVersion({
+    workflow: workerEchoWorkflow,
+    organizationId: orgA.id,
+    versionNumber: 1,
+    status: WorkflowVersionStatus.PUBLISHED,
+    publishedAt: new Date('2026-04-15T09:00:00.000Z'),
+  });
+  const workerEchoTasks = await ensureTasks(
+    workerEchoV1,
+    [
+      {
+        taskKey: 'echo-alpha',
+        name: 'Echo Alpha',
+        description: 'Echoes its configuration through the worker.',
+        handlerKey: 'example.echo',
+        configuration: { message: 'alpha', sequence: 1 },
+        timeoutSeconds: 30,
+        maxAttempts: 2,
+      },
+      {
+        taskKey: 'echo-beta',
+        name: 'Echo Beta',
+        description: 'Second parallel task handled by the worker.',
+        handlerKey: 'example.echo',
+        configuration: { message: 'beta', sequence: 2 },
+        timeoutSeconds: 30,
+        maxAttempts: 2,
+      },
+    ],
+    [],
+  );
+  const workerEchoV1Published = await publishVersion(
+    workerEchoV1,
+    new Date('2026-04-15T09:00:00.000Z'),
+  );
+  workflowData.workerEchoVerification = {
+    workflow: workerEchoWorkflow,
+    versions: { v1: workerEchoV1Published },
+    tasks: { v1: workerEchoTasks },
+  };
+
+  const workerFailureWorkflow = await ensureWorkflow(
+    orgA.id,
+    'Worker Failure Verification',
+    'Published task using an unregistered handler to verify failed task and workflow outcomes.',
+  );
+  const workerFailureV1 = await ensureVersion({
+    workflow: workerFailureWorkflow,
+    organizationId: orgA.id,
+    versionNumber: 1,
+    status: WorkflowVersionStatus.PUBLISHED,
+    publishedAt: new Date('2026-04-16T09:00:00.000Z'),
+  });
+  const workerFailureTasks = await ensureTasks(
+    workerFailureV1,
+    [
+      {
+        taskKey: 'missing-handler',
+        name: 'Missing Handler',
+        description: 'Fails because no worker handler is registered for its key.',
+        handlerKey: 'missing.handler',
+        configuration: { expect: 'failure' },
+        timeoutSeconds: 30,
+        maxAttempts: 1,
+      },
+    ],
+    [],
+  );
+  const workerFailureV1Published = await publishVersion(
+    workerFailureV1,
+    new Date('2026-04-16T09:00:00.000Z'),
+  );
+  workflowData.workerFailureVerification = {
+    workflow: workerFailureWorkflow,
+    versions: { v1: workerFailureV1Published },
+    tasks: { v1: workerFailureTasks },
+  };
+
   const output = {
     password: PASSWORD,
     users: {
@@ -325,6 +408,10 @@ async function main() {
     archivedV2Id: archivedStatusV2.id,
     globexWorkflowId: globexWorkflow.id,
     globexV1Id: globexV1.id,
+    workerEchoWorkflowId: workerEchoWorkflow.id,
+    workerEchoV1Id: workerEchoV1Published.id,
+    workerFailureWorkflowId: workerFailureWorkflow.id,
+    workerFailureV1Id: workerFailureV1Published.id,
   }).map(([key, value]) => ({
     key,
     value,

@@ -127,4 +127,115 @@ export class ExecutionsService {
       return { ...execution, taskExecutions };
     });
   }
+
+  async get(
+    organizationId: string,
+    workflowId: string,
+    executionId: string,
+    userId: string,
+  ) {
+    const membership = await this.prisma.organizationMember.findUnique({
+      where: { userId_organizationId: { userId, organizationId } },
+      select: { id: true },
+    });
+    if (!membership) {
+      throw new NotFoundException('Organization not found');
+    }
+
+    // Scope the read to the organization and workflow so another tenant or
+    // workflow cannot inspect execution internals by guessing an ID.
+    const execution = await this.prisma.workflowExecution.findFirst({
+      where: {
+        id: executionId,
+        organizationId,
+        workflowVersion: { workflowId },
+      },
+      select: {
+        id: true,
+        organizationId: true,
+        workflowVersionId: true,
+        status: true,
+        input: true,
+        result: true,
+        error: true,
+        createdAt: true,
+        startedAt: true,
+        completedAt: true,
+        updatedAt: true,
+        taskExecutions: {
+          orderBy: { taskDefinitionId: 'asc' },
+          select: {
+            id: true,
+            workflowExecutionId: true,
+            workflowVersionId: true,
+            taskDefinitionId: true,
+            status: true,
+            input: true,
+            result: true,
+            error: true,
+            attemptCount: true,
+            maxAttempts: true,
+            nextRetryAt: true,
+            createdAt: true,
+            updatedAt: true,
+            startedAt: true,
+            completedAt: true,
+            taskDefinition: {
+              select: { taskKey: true, name: true, handlerKey: true },
+            },
+            attempts: {
+              orderBy: { attemptNumber: 'asc' },
+              select: {
+                id: true,
+                attemptNumber: true,
+                status: true,
+                workerId: true,
+                startedAt: true,
+                lastHeartbeatAt: true,
+                completedAt: true,
+                error: true,
+                result: true,
+                createdAt: true,
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!execution) {
+      throw new NotFoundException('Workflow execution not found');
+    }
+
+    const taskExecutionIds = execution.taskExecutions.map((task) => task.id);
+    const outbox = await this.prisma.outbox.findMany({
+      where: {
+        OR: [
+          { aggregateType: 'WorkflowExecution', aggregateId: execution.id },
+          ...(taskExecutionIds.length > 0
+            ? [
+                {
+                  aggregateType: 'TaskExecution',
+                  aggregateId: { in: taskExecutionIds },
+                },
+              ]
+            : []),
+        ],
+      },
+      orderBy: { createdAt: 'asc' },
+      select: {
+        id: true,
+        eventType: true,
+        aggregateType: true,
+        aggregateId: true,
+        status: true,
+        attempts: true,
+        lastError: true,
+        createdAt: true,
+        updatedAt: true,
+        publishedAt: true,
+      },
+    });
+
+    return { ...execution, outbox };
+  }
 }

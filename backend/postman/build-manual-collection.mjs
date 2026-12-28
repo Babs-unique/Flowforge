@@ -30,6 +30,52 @@ const jsonBody = (raw) => ({
   raw: JSON.stringify(raw, null, 2),
   options: { raw: { language: 'json' } },
 });
+// Poll with pm.sendRequest until the scheduler and worker reach a terminal
+// execution status; the API worker must be running for this to pass.
+const pollExecutionScript = ({
+  workflowVariable,
+  executionVariable,
+  expectedStatus,
+  testName,
+}) => `
+pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const accessCookie = pm.collectionVariables.get("workerAccessCookie");
+const executionId = pm.collectionVariables.get(${JSON.stringify(executionVariable)});
+const workflowId = pm.environment.get(${JSON.stringify(workflowVariable)});
+const organizationId = pm.environment.get("acmeOrganizationId");
+const url = pm.environment.get("baseUrl") + "/organizations/" + organizationId + "/workflows/" + workflowId + "/executions/" + executionId;
+let attempts = 0;
+const maxAttempts = 45;
+function poll() {
+  attempts += 1;
+  pm.sendRequest({
+    url: url,
+    method: "GET",
+    header: { Cookie: "flowforge_access=" + accessCookie },
+  }, (error, response) => {
+    if (error) {
+      pm.test("Execution polling request succeeds", () => {
+        throw error;
+      });
+      return;
+    }
+    const envelope = response.json();
+    const data = envelope && envelope.success === true ? envelope.data : undefined;
+    const terminal = data && ["COMPLETED", "FAILED", "CANCELLED"].includes(data.status);
+    if (terminal || attempts >= maxAttempts) {
+      pm.test(${JSON.stringify(testName)}, () => {
+        pm.expect(response.code).to.eql(200);
+        pm.expect(envelope.success).to.eql(true);
+        pm.expect(data).to.exist;
+        pm.expect(data.status).to.eql(${JSON.stringify(expectedStatus)});
+      });
+      return;
+    }
+    setTimeout(poll, 1000);
+  });
+}
+poll();
+`;
 const wrapScript = (script) => [
   '(() => {',
   ...script.trim().split('\n'),
@@ -101,7 +147,7 @@ const collection = {
   info: {
     name: 'FlowForge - Full Manual API Run',
     description:
-      'Sequential Postman Collection Runner checks for the implemented FlowForge API. Seed fixtures first with npm run seed:manual. Creates fresh temporary API resources each run; it does not clean them up.',
+      'Sequential Postman Collection Runner checks for the implemented FlowForge API, including scheduler and worker execution through the API and worker processes. Seed fixtures first with npm run seed:manual and keep the API, worker, PostgreSQL, and Redis running. Creates fresh temporary API resources each run; it does not clean them up.',
     schema:
       'https://schema.getpostman.com/json/collection/v2.1.0/collection.json',
   },
@@ -128,6 +174,9 @@ const collection = {
     'runTaskV2AId',
     'runExecution1Id',
     'runExecution2Id',
+    'workerEchoExecutionId',
+    'workerFailureExecutionId',
+    'workerAccessCookie',
     'oldRefreshToken',
     'rotatedRefreshToken',
   ].map((key) => ({ key, value: '' })),
@@ -1272,6 +1321,232 @@ pm.expect(data.taskExecutions.every((item) => item.status === "BLOCKED" && item.
           status: 409,
           body: { name: 'Should Not Update' },
           test: fail(409),
+        },
+      ),
+    ]),
+    folder('04 - Scheduler and worker execution pipeline', [
+      request(
+        'Login seeded Owner A for execution pipeline checks',
+        'POST',
+        '/auth/login',
+        {
+          status: 200,
+          body: {
+            email: '{{ownerAEmail}}',
+            password: '{{password}}',
+          },
+          test: ok(
+            200,
+            cookies +
+              captureData(`
+pm.expect(data.id).to.be.a("string");
+pm.collectionVariables.set("workerAccessCookie", cookieValue("flowforge_access"));
+`),
+          ),
+        },
+      ),
+      request(
+        'Start execution on worker echo workflow',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerEchoWorkflowId}}/executions',
+        {
+          status: 201,
+          body: {
+            input: {
+              requestId: 'worker-pipeline-{{runId}}',
+              source: 'postman-runner',
+            },
+          },
+          test: ok(
+            201,
+            captureData(`
+pm.collectionVariables.set("workerEchoExecutionId", data.id);
+pm.expect(data.status).to.eql("PENDING");
+pm.expect(data.workflowVersionId).to.eql(pm.environment.get("workerEchoV1Id"));
+pm.expect(data.taskExecutions).to.have.length(2);
+pm.expect(data.taskExecutions.every((item) => item.status === "BLOCKED" && item.attemptCount === 0)).to.eql(true);
+`),
+          ),
+        },
+      ),
+      request(
+        'Reject malformed execution UUID',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerEchoWorkflowId}}/executions/not-a-uuid',
+        {
+          status: 400,
+          test: fail(400),
+        },
+      ),
+      request(
+        'Poll execution until scheduler and worker complete all tasks',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerEchoWorkflowId}}/executions/{{workerEchoExecutionId}}',
+        {
+          status: 200,
+          test: pollExecutionScript({
+            workflowVariable: 'workerEchoWorkflowId',
+            executionVariable: 'workerEchoExecutionId',
+            expectedStatus: 'COMPLETED',
+            testName:
+              'Scheduler initializes, dispatches, and completes the workflow execution',
+          }),
+        },
+      ),
+      request(
+        'Read completed execution, attempts, and outbox results',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerEchoWorkflowId}}/executions/{{workerEchoExecutionId}}',
+        {
+          status: 200,
+          test: ok(
+            200,
+            captureData(`
+pm.expect(data.status).to.eql("COMPLETED");
+pm.expect(data.startedAt).to.be.a("string");
+pm.expect(data.completedAt).to.be.a("string");
+pm.expect(data.taskExecutions).to.have.length(2);
+for (const task of data.taskExecutions) {
+  pm.expect(task.status).to.eql("COMPLETED");
+  pm.expect(task.attemptCount).to.eql(1);
+  pm.expect(task.error).to.eql(null);
+  pm.expect(task.startedAt).to.be.a("string");
+  pm.expect(task.completedAt).to.be.a("string");
+  pm.expect(task.taskDefinition.handlerKey).to.eql("example.echo");
+  pm.expect(task.attempts).to.have.length(1);
+  const attempt = task.attempts[0];
+  pm.expect(attempt.attemptNumber).to.eql(1);
+  pm.expect(attempt.status).to.eql("COMPLETED");
+  pm.expect(attempt.workerId).to.be.a("string");
+  pm.expect(attempt.lastHeartbeatAt).to.be.a("string");
+  pm.expect(attempt.completedAt).to.be.a("string");
+  pm.expect(attempt.error).to.eql(null);
+}
+const alpha = data.taskExecutions.find((task) => task.taskDefinition.taskKey === "echo-alpha");
+const beta = data.taskExecutions.find((task) => task.taskDefinition.taskKey === "echo-beta");
+pm.expect(alpha).to.exist;
+pm.expect(beta).to.exist;
+pm.expect(alpha.result).to.eql({ message: "alpha", sequence: 1 });
+pm.expect(beta.result).to.eql({ message: "beta", sequence: 2 });
+pm.expect(alpha.attempts[0].result).to.eql({ message: "alpha", sequence: 1 });
+const dispatchOutbox = data.outbox.filter((item) => item.eventType === "task.execution.dispatch");
+pm.expect(dispatchOutbox).to.have.length(2);
+pm.expect(dispatchOutbox.every((item) => item.status === "PUBLISHED" && item.attempts >= 1 && item.publishedAt !== null)).to.eql(true);
+const creationOutbox = data.outbox.find((item) => item.eventType === "workflow.execution.created");
+pm.expect(creationOutbox).to.exist;
+`),
+          ),
+        },
+      ),
+      request(
+        'Reject reading an unknown execution',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerEchoWorkflowId}}/executions/00000000-0000-4000-8000-000000000000',
+        {
+          status: 404,
+          test: fail(404),
+        },
+      ),
+      request('Login seeded Owner B for execution isolation check', 'POST', '/auth/login', {
+        status: 200,
+        body: { email: '{{ownerBEmail}}', password: '{{password}}' },
+        test: ok(200),
+      }),
+      request(
+        'Non-member cannot read another organization execution',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerEchoWorkflowId}}/executions/{{workerEchoExecutionId}}',
+        {
+          status: 404,
+          test: fail(404),
+        },
+      ),
+      request(
+        'Login seeded Owner A for failure pipeline check',
+        'POST',
+        '/auth/login',
+        {
+          status: 200,
+          body: {
+            email: '{{ownerAEmail}}',
+            password: '{{password}}',
+          },
+          test: ok(200),
+        },
+      ),
+      request(
+        'Start execution on worker failure workflow',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerFailureWorkflowId}}/executions',
+        {
+          status: 201,
+          body: { input: { requestId: 'worker-failure-{{runId}}' } },
+          test: ok(
+            201,
+            captureData(`
+pm.collectionVariables.set("workerFailureExecutionId", data.id);
+pm.expect(data.status).to.eql("PENDING");
+pm.expect(data.workflowVersionId).to.eql(pm.environment.get("workerFailureV1Id"));
+pm.expect(data.taskExecutions).to.have.length(1);
+pm.expect(data.taskExecutions.every((item) => item.status === "BLOCKED" && item.attemptCount === 0)).to.eql(true);
+`),
+          ),
+        },
+      ),
+      request(
+        'Poll execution until failed task marks the workflow FAILED',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerFailureWorkflowId}}/executions/{{workerFailureExecutionId}}',
+        {
+          status: 200,
+          test: pollExecutionScript({
+            workflowVariable: 'workerFailureWorkflowId',
+            executionVariable: 'workerFailureExecutionId',
+            expectedStatus: 'FAILED',
+            testName:
+              'Scheduler marks the workflow execution FAILED after a task failure',
+          }),
+        },
+      ),
+      request(
+        'Read failed execution, failed attempt, and published outbox results',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerFailureWorkflowId}}/executions/{{workerFailureExecutionId}}',
+        {
+          status: 200,
+          test: ok(
+            200,
+            captureData(`
+pm.expect(data.status).to.eql("FAILED");
+pm.expect(data.startedAt).to.be.a("string");
+pm.expect(data.completedAt).to.be.a("string");
+pm.expect(data.taskExecutions).to.have.length(1);
+const task = data.taskExecutions[0];
+pm.expect(task.taskDefinition.taskKey).to.eql("missing-handler");
+pm.expect(task.status).to.eql("FAILED");
+pm.expect(task.attemptCount).to.eql(1);
+pm.expect(task.result).to.eql(null);
+pm.expect(task.error.name).to.eql("UnknownTaskHandlerError");
+pm.expect(task.error.message).to.include("missing.handler");
+pm.expect(task.startedAt).to.be.a("string");
+pm.expect(task.completedAt).to.be.a("string");
+pm.expect(task.attempts).to.have.length(1);
+const attempt = task.attempts[0];
+pm.expect(attempt.attemptNumber).to.eql(1);
+pm.expect(attempt.status).to.eql("FAILED");
+pm.expect(attempt.workerId).to.be.a("string");
+pm.expect(attempt.lastHeartbeatAt).to.be.a("string");
+pm.expect(attempt.completedAt).to.be.a("string");
+pm.expect(attempt.result).to.eql(null);
+pm.expect(attempt.error.name).to.eql("UnknownTaskHandlerError");
+pm.expect(attempt.error.message).to.include("missing.handler");
+const dispatchOutbox = data.outbox.filter((item) => item.eventType === "task.execution.dispatch");
+pm.expect(dispatchOutbox).to.have.length(1);
+pm.expect(dispatchOutbox[0].status).to.eql("PUBLISHED");
+pm.expect(dispatchOutbox[0].attempts).to.be.at.least(1);
+pm.expect(dispatchOutbox[0].publishedAt).to.be.a("string");
+`),
+          ),
         },
       ),
     ]),

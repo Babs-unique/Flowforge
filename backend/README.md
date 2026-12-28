@@ -113,7 +113,9 @@ The checked-in Postman collection is generated from
 `postman/build-manual-collection.mjs`. Run `npm run postman:build` after editing
 the generator. Start PostgreSQL, Redis, and the API, then run
 `npm run seed:manual` followed by `npm run postman:test` to run the existing
-collection with Newman. The environment defaults to port `3030`; update
+collection with Newman. Start the API and the worker process first, along with
+PostgreSQL and Redis, because the collection also polls scheduler and worker
+execution outcomes. The environment defaults to port `3030`; update
 `baseUrl` in `test-data/manual-api.postman_environment.json` if the API uses a
 different `PORT`. Each run creates fresh temporary users, organizations,
 workflows, and executions, and does not delete them.

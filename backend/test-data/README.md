@@ -38,6 +38,10 @@ test-account credentials, organization IDs, workflow IDs, and version IDs.
 - **Legacy Billing**: Workflow with `archivedAt` set, PUBLISHED v1 with tasks,
   and ARCHIVED v2 for status-level immutability testing.
 - **Globex Incident Response**: PUBLISHED linear workflow owned by Globex.
+- **Worker Echo Verification**: PUBLISHED parallel tasks using the registered
+  `example.echo` handler; the worker completes both tasks and the workflow.
+- **Worker Failure Verification**: PUBLISHED task using an unregistered
+  `missing.handler` key; the worker fails the task and the workflow.
 
 No execution records are seeded.
 
@@ -72,11 +76,13 @@ with:
 node postman/build-manual-collection.mjs
 ```
 
-Before each run, start the API at the environment's configured URL and refresh
+Before each run, start PostgreSQL, Redis, the API at the environment's
+configured URL, and the worker process (`npm run start:worker:dev`), then refresh
 the seeded fixtures:
 
 ```bash
 npm run seed:manual
+npm run postman:test
 ```
 
 Import both `postman/FlowForge Manual API.postman_collection.json` and
@@ -97,8 +103,14 @@ The collection covers every currently implemented HTTP route:
 - Tasks and dependencies: create/list/get/update/delete tasks and
   create/update/delete dependencies.
 - Executions: creation, automatic pinning to the latest published version,
-  rejection when no published version exists, and rejection for archived
-  workflows.
+  rejection when no published version exists, rejection for archived
+  workflows, and reading execution details scoped to the organization and
+  workflow.
+- Scheduler and worker pipeline: the scheduler initializes pending executions,
+  dispatches ready tasks through outbox rows, the worker claims tasks and
+  creates attempts, successful handlers complete tasks with echoed results, and
+  unregistered handlers fail both the task and workflow. The collection polls
+  the execution endpoint until these transitions reach a terminal status.
 
 It also exercises invalid DTOs and UUIDs, authentication failures, membership
 authorization and tenant isolation, cyclic publishing rejection, draft,
