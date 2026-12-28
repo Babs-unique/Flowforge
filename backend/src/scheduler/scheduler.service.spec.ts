@@ -22,7 +22,14 @@ function createScheduler(
 }
 
 function createHarness() {
+  const lockedExecution = {
+    id: 'execution-id',
+    organizationId: 'organization-id',
+    workflowVersionId: 'pinned-version-id',
+    status: WorkflowExecutionStatus.PENDING as WorkflowExecutionStatus,
+  };
   const transaction = {
+    $queryRaw: vi.fn().mockResolvedValue([lockedExecution]),
     workflowExecution: {
       findUnique: vi.fn(),
       updateMany: vi.fn(),
@@ -86,12 +93,13 @@ function createHarness() {
     },
   ]);
 
-  return { prisma, transaction };
+  return { prisma, transaction, lockedExecution };
 }
 
 describe('SchedulerService', () => {
   it('claims eligible READY tasks and creates an outbox record transactionally', async () => {
-    const { prisma, transaction } = createHarness();
+    const { prisma, transaction, lockedExecution } = createHarness();
+    lockedExecution.status = WorkflowExecutionStatus.RUNNING;
     transaction.taskDependency.findMany.mockResolvedValue([]);
     const service = createScheduler(prisma);
 
@@ -101,6 +109,10 @@ describe('SchedulerService', () => {
       selected: 1,
       queued: 1,
     });
+    expect(prisma.$transaction).toHaveBeenCalledOnce();
+    expect(transaction.$queryRaw.mock.calls[0]?.[0].join(' ')).toContain(
+      'FOR UPDATE SKIP LOCKED',
+    );
     expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'dependent-execution',
@@ -256,15 +268,11 @@ describe('SchedulerService', () => {
       true,
     );
 
-    expect(transaction.workflowExecution.findUnique).toHaveBeenCalledWith({
-      where: { id: 'execution-id' },
-      select: {
-        id: true,
-        organizationId: true,
-        workflowVersionId: true,
-        status: true,
-      },
-    });
+    expect(transaction.$queryRaw).toHaveBeenCalledOnce();
+    expect(transaction.$queryRaw.mock.calls[0]?.[0].join(' ')).toContain(
+      'FOR UPDATE SKIP LOCKED',
+    );
+    expect(transaction.workflowExecution.findUnique).not.toHaveBeenCalled();
     expect(transaction.workflowExecution.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'execution-id',
@@ -341,13 +349,8 @@ describe('SchedulerService', () => {
   });
 
   it('does not claim or initialize an execution that is not pending', async () => {
-    const { prisma, transaction } = createHarness();
-    transaction.workflowExecution.findUnique.mockResolvedValue({
-      id: 'execution-id',
-      organizationId: 'organization-id',
-      workflowVersionId: 'pinned-version-id',
-      status: WorkflowExecutionStatus.RUNNING,
-    });
+    const { prisma, transaction, lockedExecution } = createHarness();
+    lockedExecution.status = WorkflowExecutionStatus.RUNNING;
     const service = createScheduler(prisma);
 
     await expect(service.initializeExecution('execution-id')).resolves.toBe(
@@ -372,8 +375,63 @@ describe('SchedulerService', () => {
     expect(transaction.taskExecution.createMany).not.toHaveBeenCalled();
   });
 
+  it('skips a pending execution locked by another scheduler process', async () => {
+    const { prisma, transaction } = createHarness();
+    transaction.$queryRaw.mockResolvedValue([]);
+    transaction.workflowExecution.findUnique.mockResolvedValue({
+      id: 'execution-id',
+    });
+    const service = createScheduler(prisma);
+
+    await expect(service.initializeExecution('execution-id')).resolves.toBe(
+      false,
+    );
+
+    expect(transaction.$queryRaw.mock.calls[0]?.[0].join(' ')).toContain(
+      'SKIP LOCKED',
+    );
+    expect(transaction.workflowExecution.updateMany).not.toHaveBeenCalled();
+    expect(transaction.taskExecution.createMany).not.toHaveBeenCalled();
+  });
+
+  it('skips reconciliation when another scheduler owns the execution lock', async () => {
+    const { prisma, transaction } = createHarness();
+    transaction.$queryRaw.mockResolvedValue([]);
+    transaction.workflowExecution.findUnique.mockResolvedValue({
+      status: WorkflowExecutionStatus.RUNNING,
+    });
+    const service = createScheduler(prisma);
+
+    await expect(service.reconcileExecution('execution-id')).resolves.toBe(
+      WorkflowExecutionStatus.RUNNING,
+    );
+
+    expect(transaction.workflowExecution.findUnique).toHaveBeenCalledWith({
+      where: { id: 'execution-id' },
+      select: { status: true },
+    });
+    expect(transaction.taskExecution.findMany).not.toHaveBeenCalled();
+    expect(transaction.taskExecution.updateMany).not.toHaveBeenCalled();
+    expect(transaction.outbox.create).not.toHaveBeenCalled();
+  });
+
+  it('returns no dispatch work when another scheduler owns the execution lock', async () => {
+    const { prisma, transaction } = createHarness();
+    transaction.$queryRaw.mockResolvedValue([]);
+    const service = createScheduler(prisma);
+
+    await expect(
+      service.dispatchReadyTasks('workflow-execution'),
+    ).resolves.toEqual({
+      selected: 0,
+      queued: 0,
+    });
+    expect(transaction.taskExecution.findMany).not.toHaveBeenCalled();
+  });
+
   it('rejects a missing execution without attempting to claim it', async () => {
     const { prisma, transaction } = createHarness();
+    transaction.$queryRaw.mockResolvedValue([]);
     transaction.workflowExecution.findUnique.mockResolvedValue(null);
     const service = createScheduler(prisma);
 
@@ -560,6 +618,14 @@ describe('SchedulerService', () => {
     ]);
     const outbox: unknown[] = [];
     const transaction = {
+      $queryRaw: vi.fn().mockResolvedValue([
+        {
+          id: 'execution-id',
+          organizationId: 'organization-id',
+          workflowVersionId: 'version-id',
+          status: WorkflowExecutionStatus.RUNNING,
+        },
+      ]),
       workflowExecution: {
         findUnique: vi.fn().mockResolvedValue({
           status: WorkflowExecutionStatus.RUNNING,
@@ -577,6 +643,11 @@ describe('SchedulerService', () => {
                 taskDefinitionId,
                 status,
               }));
+          }
+          if (where.status) {
+            return values
+              .filter((task) => task.status === where.status)
+              .map(({ id }) => ({ id }));
           }
           return values.map(({ status }) => ({ status }));
         }),
@@ -642,6 +713,10 @@ describe('SchedulerService', () => {
       WorkflowExecutionStatus.RUNNING,
     );
 
+    expect(transaction.$queryRaw).toHaveBeenCalledOnce();
+    expect(transaction.$queryRaw.mock.calls[0]?.[0].join(' ')).toContain(
+      'FOR UPDATE SKIP LOCKED',
+    );
     expect(tasks.get('task-b')?.status).toBe(TaskExecutionStatus.QUEUED);
     expect(transaction.taskExecution.updateMany).toHaveBeenNthCalledWith(
       1,

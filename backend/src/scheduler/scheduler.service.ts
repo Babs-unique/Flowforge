@@ -8,6 +8,13 @@ import {
 import { PrismaService } from '../prisma/prisma.service.js';
 import { DependencyService } from '../dependency/dependency.service.js';
 
+interface LockedWorkflowExecution {
+  id: string;
+  organizationId: string;
+  workflowVersionId: string;
+  status: WorkflowExecutionStatus;
+}
+
 @Injectable()
 export class SchedulerService {
   constructor(
@@ -19,7 +26,27 @@ export class SchedulerService {
     selected: number;
     queued: number;
   }> {
-    const readyTasks = await this.prisma.taskExecution.findMany({
+    return this.prisma.$transaction(async (transaction) => {
+      const execution = await this.lockWorkflowExecution(
+        transaction,
+        workflowExecutionId,
+      );
+      if (!execution || execution.status !== WorkflowExecutionStatus.RUNNING) {
+        return { selected: 0, queued: 0 };
+      }
+
+      return this.dispatchReadyTasksInTransaction(
+        transaction,
+        workflowExecutionId,
+      );
+    });
+  }
+
+  private async dispatchReadyTasksInTransaction(
+    transaction: Prisma.TransactionClient,
+    workflowExecutionId: string,
+  ): Promise<{ selected: number; queued: number }> {
+    const readyTasks = await transaction.taskExecution.findMany({
       where: {
         workflowExecutionId,
         status: TaskExecutionStatus.READY,
@@ -30,7 +57,9 @@ export class SchedulerService {
 
     let queued = 0;
     for (const task of readyTasks) {
-      if (await this.claimTaskForDispatch(task.id)) queued += 1;
+      if (await this.claimTaskForDispatchInTransaction(transaction, task.id)) {
+        queued += 1;
+      }
     }
 
     return { selected: readyTasks.length, queued };
@@ -39,21 +68,51 @@ export class SchedulerService {
   async reconcileExecution(
     workflowExecutionId: string,
   ): Promise<WorkflowExecutionStatus | null> {
-    let status = await this.aggregateExecutionStatus(workflowExecutionId);
-    if (status !== WorkflowExecutionStatus.RUNNING) return status;
+    // The workflow execution row is the coordination unit. Holding its
+    // PostgreSQL row lock for the whole reconciliation transaction ensures
+    // concurrent scheduler processes cannot own the same execution, while
+    // SKIP LOCKED lets them process other executions and releases the lock
+    // automatically if a scheduler disconnects or crashes.
+    return this.prisma.$transaction(async (transaction) => {
+      const lockedExecution = await this.lockWorkflowExecution(
+        transaction,
+        workflowExecutionId,
+      );
+      if (!lockedExecution) {
+        const current = await transaction.workflowExecution.findUnique({
+          where: { id: workflowExecutionId },
+          select: { status: true },
+        });
+        return current?.status ?? null;
+      }
 
-    await this.releaseReadyDependents(workflowExecutionId);
-    await this.dispatchReadyTasks(workflowExecutionId);
-    status = await this.aggregateExecutionStatus(workflowExecutionId);
-    return status;
+      let status = await this.aggregateExecutionStatusInTransaction(
+        transaction,
+        workflowExecutionId,
+        lockedExecution.status,
+      );
+      if (status !== WorkflowExecutionStatus.RUNNING) return status;
+
+      await this.releaseReadyDependents(transaction, workflowExecutionId);
+      await this.dispatchReadyTasksInTransaction(
+        transaction,
+        workflowExecutionId,
+      );
+      status = await this.aggregateExecutionStatusInTransaction(
+        transaction,
+        workflowExecutionId,
+      );
+      return status;
+    });
   }
 
   private async releaseReadyDependents(
+    transaction: Prisma.TransactionClient,
     workflowExecutionId: string,
   ): Promise<void> {
     // A completed predecessor makes its successors eligible; each
     // BLOCKED -> READY transition rechecks all dependencies transactionally.
-    const blockedTasks = await this.prisma.taskExecution.findMany({
+    const blockedTasks = await transaction.taskExecution.findMany({
       where: {
         workflowExecutionId,
         status: TaskExecutionStatus.BLOCKED,
@@ -65,73 +124,90 @@ export class SchedulerService {
       select: { id: true },
     });
     for (const task of blockedTasks) {
-      await this.dependencies.evaluateTaskReadiness(task.id);
+      await this.dependencies.evaluateTaskReadiness(task.id, transaction);
     }
   }
 
   async aggregateExecutionStatus(
     workflowExecutionId: string,
   ): Promise<WorkflowExecutionStatus | null> {
-    return this.prisma.$transaction(async (transaction) => {
+    return this.prisma.$transaction((transaction) =>
+      this.aggregateExecutionStatusInTransaction(
+        transaction,
+        workflowExecutionId,
+      ),
+    );
+  }
+
+  private async aggregateExecutionStatusInTransaction(
+    transaction: Prisma.TransactionClient,
+    workflowExecutionId: string,
+    knownStatus?: WorkflowExecutionStatus,
+  ): Promise<WorkflowExecutionStatus | null> {
+    let executionStatus = knownStatus;
+    if (executionStatus === undefined) {
       const execution = await transaction.workflowExecution.findUnique({
         where: { id: workflowExecutionId },
         select: { status: true },
       });
-      if (!execution || execution.status !== WorkflowExecutionStatus.RUNNING) {
-        return execution?.status ?? null;
-      }
+      if (!execution) return null;
+      executionStatus = execution.status;
+    }
+    if (executionStatus !== WorkflowExecutionStatus.RUNNING) {
+      return executionStatus;
+    }
 
-      const taskExecutions = await transaction.taskExecution.findMany({
-        where: { workflowExecutionId },
-        select: { status: true },
-      });
-      const terminalStatus = taskExecutions.some(
-        (task) => task.status === TaskExecutionStatus.FAILED,
-      )
-        ? WorkflowExecutionStatus.FAILED
-        : taskExecutions.every(
-              (task) => task.status === TaskExecutionStatus.COMPLETED,
-            )
-          ? WorkflowExecutionStatus.COMPLETED
-          : null;
-
-      if (!terminalStatus) return WorkflowExecutionStatus.RUNNING;
-
-      const update = await transaction.workflowExecution.updateMany({
-        where: {
-          id: workflowExecutionId,
-          status: WorkflowExecutionStatus.RUNNING,
-        },
-        data: {
-          status: terminalStatus,
-          completedAt: new Date(),
-        },
-      });
-      return update.count === 1
-        ? terminalStatus
-        : ((
-            await transaction.workflowExecution.findUnique({
-              where: { id: workflowExecutionId },
-              select: { status: true },
-            })
-          )?.status ?? null);
+    const taskExecutions = await transaction.taskExecution.findMany({
+      where: { workflowExecutionId },
+      select: { status: true },
     });
+    const terminalStatus = taskExecutions.some(
+      (task) => task.status === TaskExecutionStatus.FAILED,
+    )
+      ? WorkflowExecutionStatus.FAILED
+      : taskExecutions.every(
+            (task) => task.status === TaskExecutionStatus.COMPLETED,
+          )
+        ? WorkflowExecutionStatus.COMPLETED
+        : null;
+
+    if (!terminalStatus) return WorkflowExecutionStatus.RUNNING;
+
+    const update = await transaction.workflowExecution.updateMany({
+      where: {
+        id: workflowExecutionId,
+        status: WorkflowExecutionStatus.RUNNING,
+      },
+      data: {
+        status: terminalStatus,
+        completedAt: new Date(),
+      },
+    });
+    return update.count === 1
+      ? terminalStatus
+      : ((
+          await transaction.workflowExecution.findUnique({
+            where: { id: workflowExecutionId },
+            select: { status: true },
+          })
+        )?.status ?? null);
   }
 
   async initializeExecution(workflowExecutionId: string): Promise<boolean> {
     return this.prisma.$transaction(async (transaction) => {
-      const execution = await transaction.workflowExecution.findUnique({
-        where: { id: workflowExecutionId },
-        select: {
-          id: true,
-          organizationId: true,
-          workflowVersionId: true,
-          status: true,
-        },
-      });
-
+      const execution = await this.lockWorkflowExecution(
+        transaction,
+        workflowExecutionId,
+      );
       if (!execution) {
-        throw new NotFoundException('Workflow execution not found');
+        const exists = await transaction.workflowExecution.findUnique({
+          where: { id: workflowExecutionId },
+          select: { id: true },
+        });
+        if (!exists) {
+          throw new NotFoundException('Workflow execution not found');
+        }
+        return false;
       }
       if (execution.status !== WorkflowExecutionStatus.PENDING) {
         return false;
@@ -213,64 +289,87 @@ export class SchedulerService {
   }
 
   async claimTaskForDispatch(taskExecutionId: string): Promise<boolean> {
+    return this.prisma.$transaction((transaction) =>
+      this.claimTaskForDispatchInTransaction(transaction, taskExecutionId),
+    );
+  }
+
+  private async claimTaskForDispatchInTransaction(
+    transaction: Prisma.TransactionClient,
+    taskExecutionId: string,
+  ): Promise<boolean> {
     // Dependency evaluation, READY -> QUEUED, and outbox creation commit as
     // one unit; the publisher only sees durable dispatch decisions.
-    return this.prisma.$transaction(async (transaction) => {
-      const taskExecution = await transaction.taskExecution.findUnique({
-        where: { id: taskExecutionId },
-        select: {
-          id: true,
-          workflowExecutionId: true,
-          workflowVersionId: true,
-          status: true,
-          taskDefinitionId: true,
-          workflowExecution: { select: { status: true } },
-        },
-      });
-
-      if (!taskExecution) {
-        throw new NotFoundException('Task execution not found');
-      }
-      if (
-        taskExecution.status !== TaskExecutionStatus.READY ||
-        taskExecution.workflowExecution.status !==
-          WorkflowExecutionStatus.RUNNING
-      ) {
-        return false;
-      }
-
-      const ready = await this.areDependenciesSatisfied(
-        transaction,
-        taskExecution,
-      );
-      if (!ready) {
-        return false;
-      }
-
-      const claim = await transaction.taskExecution.updateMany({
-        where: {
-          id: taskExecution.id,
-          status: TaskExecutionStatus.READY,
-          workflowExecution: {
-            is: { status: WorkflowExecutionStatus.RUNNING },
-          },
-        },
-        data: { status: TaskExecutionStatus.QUEUED },
-      });
-
-      if (claim.count === 1) {
-        await transaction.outbox.create({
-          data: {
-            eventType: 'task.execution.dispatch',
-            aggregateType: 'TaskExecution',
-            aggregateId: taskExecution.id,
-            payload: { taskExecutionId: taskExecution.id },
-          },
-        });
-      }
-
-      return claim.count === 1;
+    const taskExecution = await transaction.taskExecution.findUnique({
+      where: { id: taskExecutionId },
+      select: {
+        id: true,
+        workflowExecutionId: true,
+        workflowVersionId: true,
+        status: true,
+        taskDefinitionId: true,
+        workflowExecution: { select: { status: true } },
+      },
     });
+
+    if (!taskExecution) {
+      throw new NotFoundException('Task execution not found');
+    }
+    if (
+      taskExecution.status !== TaskExecutionStatus.READY ||
+      taskExecution.workflowExecution.status !== WorkflowExecutionStatus.RUNNING
+    ) {
+      return false;
+    }
+
+    const ready = await this.areDependenciesSatisfied(
+      transaction,
+      taskExecution,
+    );
+    if (!ready) {
+      return false;
+    }
+
+    const claim = await transaction.taskExecution.updateMany({
+      where: {
+        id: taskExecution.id,
+        status: TaskExecutionStatus.READY,
+        workflowExecution: {
+          is: { status: WorkflowExecutionStatus.RUNNING },
+        },
+      },
+      data: { status: TaskExecutionStatus.QUEUED },
+    });
+
+    if (claim.count === 1) {
+      await transaction.outbox.create({
+        data: {
+          eventType: 'task.execution.dispatch',
+          aggregateType: 'TaskExecution',
+          aggregateId: taskExecution.id,
+          payload: { taskExecutionId: taskExecution.id },
+        },
+      });
+    }
+
+    return claim.count === 1;
+  }
+
+  private async lockWorkflowExecution(
+    transaction: Prisma.TransactionClient,
+    workflowExecutionId: string,
+  ): Promise<LockedWorkflowExecution | null> {
+    const rows = await transaction.$queryRaw<LockedWorkflowExecution[]>`
+      SELECT
+        "id",
+        "organizationId",
+        "workflowVersionId",
+        "status"::text AS "status"
+      FROM "WorkflowExecution"
+      WHERE "id" = ${workflowExecutionId}::uuid
+      FOR UPDATE SKIP LOCKED
+    `;
+    return rows[0] ?? null;
   }
 
   private async areDependenciesSatisfied(

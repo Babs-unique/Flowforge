@@ -118,6 +118,7 @@ describe('WorkerProcessor', () => {
       taskExecutionId,
       expect.objectContaining({ id: 'attempt-id', attemptNumber: 2 }),
       { value: 7 },
+      'worker-test-1',
     );
     expect(taskExecutions.fail).not.toHaveBeenCalled();
   });
@@ -175,6 +176,7 @@ describe('WorkerProcessor', () => {
       taskExecutionId,
       expect.objectContaining({ id: 'attempt-id', attemptNumber: 2 }),
       failure,
+      'worker-test-1',
     );
     expect(heartbeatSession.stop).toHaveBeenCalled();
   });
@@ -207,6 +209,7 @@ describe('WorkerProcessor', () => {
       taskExecutionId,
       expect.objectContaining({ id: 'attempt-id', attemptNumber: 2 }),
       expect.objectContaining({ name: TaskResultSerializationError.name }),
+      'worker-test-1',
     );
     expect(heartbeatSession.stop).toHaveBeenCalled();
   });

@@ -45,6 +45,9 @@ function createService(
       upsert: vi.fn().mockResolvedValue({ workerId: 'worker-1' }),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
+    executionLease: {
+      create: vi.fn().mockResolvedValue({ id: 'lease-id' }),
+    },
   };
   const prisma = {
     $transaction: vi.fn(
@@ -122,6 +125,14 @@ describe('TaskExecutionService', () => {
       },
       update: { status: 'ONLINE', lastHeartbeatAt: expect.any(Date) },
     });
+    expect(transaction.executionLease.create).toHaveBeenCalledWith({
+      data: {
+        taskExecutionId: 'task-execution-id',
+        workerId: 'worker-1',
+        acquiredAt: expect.any(Date),
+        expiresAt: null,
+      },
+    });
   });
 
   it('does not create an attempt or increment the count after a duplicate delivery loses the claim', async () => {
@@ -137,6 +148,7 @@ describe('TaskExecutionService', () => {
     expect(transaction.taskExecution.findUniqueOrThrow).not.toHaveBeenCalled();
     expect(transaction.taskAttempt.create).not.toHaveBeenCalled();
     expect(transaction.worker.upsert).not.toHaveBeenCalled();
+    expect(transaction.executionLease.create).not.toHaveBeenCalled();
   });
 
   it('rolls back the claim and reports an unsupported handler before creating an attempt', async () => {
@@ -154,6 +166,7 @@ describe('TaskExecutionService', () => {
     expect(transaction.taskExecution.updateMany).toHaveBeenCalledOnce();
     expect(transaction.taskExecution.findUniqueOrThrow).toHaveBeenCalledOnce();
     expect(transaction.worker.upsert).not.toHaveBeenCalled();
+    expect(transaction.executionLease.create).not.toHaveBeenCalled();
     expect(transaction.taskAttempt.create).not.toHaveBeenCalled();
   });
 
@@ -187,7 +200,7 @@ describe('TaskExecutionService', () => {
     expect(transaction.taskAttempt.create).not.toHaveBeenCalled();
   });
 
-  it('allows only the transaction whose conditional update wins to create an attempt', async () => {
+  it('allows only the transaction whose conditional update wins to create an attempt and lease', async () => {
     const { service, transaction, prisma } = createService({
       claimCounts: [1, 0],
       attemptCount: 1,
@@ -195,13 +208,40 @@ describe('TaskExecutionService', () => {
 
     const results = await Promise.all([
       service.claim('task-execution-id', 'worker-1'),
-      service.claim('task-execution-id', 'worker-1'),
+      service.claim('task-execution-id', 'worker-2'),
     ]);
 
     expect(results.filter((result) => result.claimed)).toHaveLength(1);
     expect(results.filter((result) => !result.claimed)).toHaveLength(1);
     expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(transaction.executionLease.create).toHaveBeenCalledTimes(1);
     expect(transaction.taskAttempt.create).toHaveBeenCalledTimes(1);
+    expect(
+      transaction.executionLease.create.mock.calls[0]?.[0].data.workerId,
+    ).toBe('worker-1');
+  });
+
+  it('rolls back worker ownership and ownership lease when attempt creation fails', async () => {
+    const { service, transaction } = createService({ attemptCount: 1 });
+    transaction.taskAttempt.create.mockRejectedValue(
+      new Error('attempt insert failed'),
+    );
+
+    await expect(
+      service.claim('task-execution-id', 'worker-1'),
+    ).rejects.toThrow('attempt insert failed');
+    expect(transaction.executionLease.create).toHaveBeenCalledOnce();
+  });
+
+  it('propagates a unique ownership conflict instead of creating a competing lease', async () => {
+    const { service, transaction } = createService({ attemptCount: 1 });
+    const conflict = new Error('Unique constraint failed on taskExecutionId');
+    transaction.executionLease.create.mockRejectedValue(conflict);
+
+    await expect(service.claim('task-execution-id', 'worker-1')).rejects.toBe(
+      conflict,
+    );
+    expect(transaction.taskAttempt.create).not.toHaveBeenCalled();
   });
 
   it('rolls back the claim if attempt creation fails', async () => {
@@ -226,6 +266,7 @@ describe('TaskExecutionService', () => {
         'task-execution-id',
         { id: 'attempt-2', attemptNumber: 2 },
         result,
+        'worker-1',
       ),
     ).resolves.toBe(true);
 
@@ -235,6 +276,7 @@ describe('TaskExecutionService', () => {
         id: 'task-execution-id',
         status: TaskExecutionStatus.RUNNING,
         attemptCount: 2,
+        lease: { is: { workerId: 'worker-1' } },
       },
       data: {
         status: TaskExecutionStatus.COMPLETED,
@@ -247,6 +289,7 @@ describe('TaskExecutionService', () => {
         id: 'attempt-2',
         taskExecutionId: 'task-execution-id',
         attemptNumber: 2,
+        workerId: 'worker-1',
         status: TaskAttemptStatus.RUNNING,
       },
       data: {
@@ -347,6 +390,7 @@ describe('TaskExecutionService', () => {
         'task-execution-id',
         { id: 'attempt-3', attemptNumber: 3 },
         circular,
+        'worker-1',
       ),
     ).resolves.toBe(true);
 
@@ -355,6 +399,7 @@ describe('TaskExecutionService', () => {
         id: 'task-execution-id',
         status: TaskExecutionStatus.RUNNING,
         attemptCount: 3,
+        lease: { is: { workerId: 'worker-1' } },
       },
       data: {
         status: TaskExecutionStatus.FAILED,
@@ -370,6 +415,7 @@ describe('TaskExecutionService', () => {
         id: 'attempt-3',
         taskExecutionId: 'task-execution-id',
         attemptNumber: 3,
+        workerId: 'worker-1',
         status: TaskAttemptStatus.RUNNING,
       },
       data: {
@@ -393,6 +439,7 @@ describe('TaskExecutionService', () => {
         'task-execution-id',
         { id: 'attempt-1', attemptNumber: 1 },
         circular,
+        'worker-1',
       ),
     ).rejects.toBeInstanceOf(TaskResultSerializationError);
     expect(prisma.$transaction).not.toHaveBeenCalled();
@@ -406,6 +453,7 @@ describe('TaskExecutionService', () => {
         'task-execution-id',
         { id: 'attempt-1', attemptNumber: 1 },
         new Error('late'),
+        'worker-1',
       ),
     ).resolves.toBe(false);
     expect(transaction.taskAttempt.updateMany).not.toHaveBeenCalled();
@@ -422,6 +470,7 @@ describe('TaskExecutionService', () => {
         'task-execution-id',
         { id: 'attempt-1', attemptNumber: 1 },
         new Error('late'),
+        'worker-1',
       ),
     ).resolves.toBe(false);
     expect(transaction.taskAttempt.updateMany).toHaveBeenCalledOnce();
@@ -450,6 +499,7 @@ describe('TaskExecutionService', () => {
           is: {
             status: TaskExecutionStatus.RUNNING,
             attemptCount: 2,
+            lease: { is: { workerId: 'worker-1' } },
           },
         },
       },

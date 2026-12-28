@@ -107,6 +107,19 @@ export class TaskExecutionService {
           },
         });
 
+        // Ownership is recorded in PostgreSQL in the same transaction as the
+        // QUEUED -> RUNNING transition and attempt creation. The unique
+        // taskExecutionId on ExecutionLease prevents competing owners while
+        // expiresAt/renewedAt/fencing semantics remain unused in this batch.
+        await transaction.executionLease.create({
+          data: {
+            taskExecutionId,
+            workerId,
+            acquiredAt: startedAt,
+            expiresAt: null,
+          },
+        });
+
         const attempt = await transaction.taskAttempt.create({
           data: {
             taskExecutionId,
@@ -165,6 +178,7 @@ export class TaskExecutionService {
               is: {
                 status: TaskExecutionStatus.RUNNING,
                 attemptCount: attempt.attemptNumber,
+                lease: { is: { workerId } },
               },
             },
           },
@@ -190,12 +204,15 @@ export class TaskExecutionService {
     taskExecutionId: string,
     attempt: TaskAttemptReference,
     result: unknown,
+    workerId: string,
   ): Promise<boolean> {
     const persistedResult = serializeTaskResult(result);
     const completedAt = new Date();
 
-    // Update the execution and its exact attempt atomically. If the second
-    // conditional update loses, the transaction rolls the first one back.
+    // Update the execution and its exact attempt atomically. The explicit
+    // PostgreSQL lease identifies the owning worker, so a non-owner cannot
+    // finalize this running execution. If the second conditional update loses,
+    // the transaction rolls the first one back.
     try {
       return await this.prisma.$transaction(async (transaction) => {
         const taskUpdate = await transaction.taskExecution.updateMany({
@@ -203,6 +220,7 @@ export class TaskExecutionService {
             id: taskExecutionId,
             status: TaskExecutionStatus.RUNNING,
             attemptCount: attempt.attemptNumber,
+            lease: { is: { workerId } },
           },
           data: {
             status: TaskExecutionStatus.COMPLETED,
@@ -217,6 +235,7 @@ export class TaskExecutionService {
             id: attempt.id,
             taskExecutionId,
             attemptNumber: attempt.attemptNumber,
+            workerId,
             status: TaskAttemptStatus.RUNNING,
           },
           data: {
@@ -300,12 +319,14 @@ export class TaskExecutionService {
     taskExecutionId: string,
     attempt: TaskAttemptReference,
     error: unknown,
+    workerId: string,
   ): Promise<boolean> {
     const persistedError = sanitizeTaskError(error);
     const completedAt = new Date();
 
-    // Failure uses the same guarded two-row transaction as completion so a
-    // late handler error cannot overwrite a finished task.
+    // Failure uses the same guarded two-row transaction as completion,
+    // including lease ownership, so a late or foreign handler error cannot
+    // overwrite a finished task.
     try {
       return await this.prisma.$transaction(async (transaction) => {
         const taskUpdate = await transaction.taskExecution.updateMany({
@@ -313,6 +334,7 @@ export class TaskExecutionService {
             id: taskExecutionId,
             status: TaskExecutionStatus.RUNNING,
             attemptCount: attempt.attemptNumber,
+            lease: { is: { workerId } },
           },
           data: {
             status: TaskExecutionStatus.FAILED,
@@ -327,6 +349,7 @@ export class TaskExecutionService {
             id: attempt.id,
             taskExecutionId,
             attemptNumber: attempt.attemptNumber,
+            workerId,
             status: TaskAttemptStatus.RUNNING,
           },
           data: {

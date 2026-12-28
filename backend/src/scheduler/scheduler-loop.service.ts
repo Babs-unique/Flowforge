@@ -31,7 +31,9 @@ export class SchedulerLoopService {
     if (this.stopping) return;
     const now = Date.now();
     // Cron wakes frequently, but these guards enforce the configured interval
-    // and ensure a slow cycle cannot overlap the next one.
+    // and ensure a slow cycle cannot overlap the next one. They are local
+    // efficiency guards only; cross-instance coordination is enforced by
+    // PostgreSQL row locks in SchedulerService and OutboxPublisherService.
     if (this.polling || now - this.lastCycleStartedAt < this.intervalMs) return;
 
     this.polling = true;

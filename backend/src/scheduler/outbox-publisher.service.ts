@@ -37,6 +37,8 @@ export class OutboxPublisherService {
   async publishPending(): Promise<void> {
     if (this.stopping) return;
     const now = Date.now();
+    // These flags only avoid overlapping cron ticks inside this process.
+    // Cross-instance ownership is the atomic PostgreSQL Outbox claim below.
     if (this.publishing || now - this.lastRunAt < this.intervalMs) return;
     this.publishing = true;
     this.lastRunAt = now;

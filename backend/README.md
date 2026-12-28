@@ -40,10 +40,14 @@ is invalid. `PORT` defaults to `3000`; `NODE_ENV` defaults to `development`.
 Observe credentials are optional, but must be configured together.
 
 The schema in `prisma/schema.prisma` separates immutable-version references,
-logical task executions, individual attempts, and durable events/outbox rows.
-Its initial migration also adds database checks for self-dependencies and
-monotonic lease fencing. Lease reassignment must rotate `leaseToken` and
-increase `fencingToken` atomically; renewals keep both unchanged.
+logical task executions, individual attempts, explicit worker ownership
+leases, and durable events/outbox rows. Its initial migration also adds
+database checks for self-dependencies and monotonic lease fencing. Lease
+reassignment must rotate `leaseToken` and increase `fencingToken` atomically;
+renewals keep both unchanged. Phase 6 Batch A uses `ExecutionLease` only to
+record the unique owning worker for a running task, so `expiresAt` is nullable
+and lease expiration, renewal, reassignment, and fencing enforcement remain
+unimplemented for now.
 
 Generate the Prisma Client and apply the checked-in migration to a development
 database only after confirming `DATABASE_URL` points to the intended database:
@@ -107,6 +111,17 @@ and optionally `SCHEDULER_POLL_INTERVAL_MS`, `SCHEDULER_BATCH_SIZE`, and
 `300000`). SIGTERM and SIGINT stop new cron cycles, wait for the active cycle to
 drain within the grace period, and then close database and Redis connections.
 
+Multiple scheduler processes can run against the same database and queue. Each
+`WorkflowExecution` row is the PostgreSQL coordination unit: initialization,
+reconciliation, and dispatch transactions lock it with `FOR UPDATE SKIP
+LOCKED`, so only one process works on an execution at a time while other
+processes skip it and continue with other work. The lock is owned by the
+database transaction and is released automatically on commit, rollback, or a
+process crash, so restarts do not leave stale scheduler ownership behind. The
+loop flags and cursors are local efficiency guards only. Outbox publication is
+similarly coordinated by an atomic `PENDING`/`FAILED`/stale-`PROCESSING`
+update guarded by the per-claim `lockedAt` timestamp.
+
 ## Worker process
 
 Run the BullMQ consumer independently from the API with `npm run start:worker`
@@ -128,6 +143,16 @@ for retry so it can resume after a worker with the handler starts. This is
 enforced per claim rather than at worker startup, so a published workflow that
 references an unregistered handler does not prevent the worker from consuming
 compatible work.
+
+The claim transaction also establishes explicit PostgreSQL worker ownership:
+the winning `QUEUED` to `RUNNING` conditional update, worker registration,
+unique `ExecutionLease` row for the task execution, and running `TaskAttempt`
+commit atomically. Duplicate deliveries lose the conditional claim and cannot
+create a second lease or attempt. Heartbeats and terminal completion/failure
+writes require the matching worker identity and active lease in PostgreSQL, so
+the database remains the authoritative owner even across independent worker
+processes. Lease expiration, renewal, reassignment, and fencing enforcement
+are intentionally not implemented in this batch.
 
 Automatic retry and automatic stale-worker recovery are not implemented. If a
 worker process exits or loses persistence after claiming a task, the task and

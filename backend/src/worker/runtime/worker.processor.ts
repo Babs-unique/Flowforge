@@ -138,6 +138,7 @@ export class WorkerProcessor extends WorkerHost {
           taskExecutionId,
           claim.attempt,
           result,
+          this.workerIdentity.workerId,
         );
         if (!completed) {
           throw new TaskExecutionPersistenceError(
@@ -169,6 +170,7 @@ export class WorkerProcessor extends WorkerHost {
         taskExecutionId,
         attempt,
         handlerError,
+        this.workerIdentity.workerId,
       );
       if (!failed) {
         throw new TaskExecutionPersistenceError(
