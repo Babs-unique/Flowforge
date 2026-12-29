@@ -88,17 +88,53 @@ describe('TaskHeartbeatSession', () => {
 describe('TaskHeartbeatService', () => {
   it('stops all active sessions during worker shutdown', async () => {
     vi.useFakeTimers();
-    const taskExecutions = { heartbeat: vi.fn().mockResolvedValue(true) };
+    const taskExecutions = { renewLease: vi.fn().mockResolvedValue(true) };
     const service = new TaskHeartbeatService(taskExecutions as never);
     service.start(
       'task-id',
-      { id: 'attempt-id', attemptNumber: 1 },
+      {
+        id: 'attempt-id',
+        attemptNumber: 1,
+        leaseToken: '11111111-1111-4111-8111-111111111111',
+        fencingToken: 1n,
+      },
       'worker-id',
     );
 
     await service.onApplicationShutdown();
     await vi.advanceTimersByTimeAsync(TASK_HEARTBEAT_INTERVAL_MS * 2);
-    expect(taskExecutions.heartbeat).not.toHaveBeenCalled();
+    expect(taskExecutions.renewLease).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it('uses the configured renewal interval and renews with the attempt ownership credentials', async () => {
+    vi.useFakeTimers();
+    const taskExecutions = { renewLease: vi.fn().mockResolvedValue(true) };
+    const config = {
+      get: (key: string, fallback: number) =>
+        key === 'WORKER_HEARTBEAT_INTERVAL_MS' ? 4_000 : fallback,
+    };
+    const service = new TaskHeartbeatService(
+      taskExecutions as never,
+      config as never,
+    );
+    const attempt = {
+      id: 'attempt-id',
+      attemptNumber: 1,
+      leaseToken: '11111111-1111-4111-8111-111111111111',
+      fencingToken: 2n,
+    };
+    service.start('task-id', attempt, 'worker-id');
+
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(taskExecutions.renewLease).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(taskExecutions.renewLease).toHaveBeenCalledWith(
+      'task-id',
+      attempt,
+      'worker-id',
+    );
+    await service.onApplicationShutdown();
     vi.useRealTimers();
   });
 });

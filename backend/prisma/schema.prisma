@@ -278,7 +278,7 @@ model ExecutionLease {
   leaseToken      String        @unique @default(uuid()) @db.Uuid
   fencingToken    BigInt        @default(1)
   acquiredAt      DateTime      @default(now()) @db.Timestamptz(6)
-  expiresAt       DateTime?     @db.Timestamptz(6)
+  expiresAt       DateTime      @db.Timestamptz(6)
   renewedAt       DateTime?     @db.Timestamptz(6)
   taskExecution   TaskExecution @relation(fields: [taskExecutionId], references: [id], onDelete: Restrict)
   worker          Worker        @relation(fields: [workerId], references: [workerId], onDelete: Restrict)

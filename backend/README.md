@@ -44,10 +44,12 @@ logical task executions, individual attempts, explicit worker ownership
 leases, and durable events/outbox rows. Its initial migration also adds
 database checks for self-dependencies and monotonic lease fencing. Lease
 reassignment must rotate `leaseToken` and increase `fencingToken` atomically;
-renewals keep both unchanged. Phase 6 Batch A uses `ExecutionLease` only to
-record the unique owning worker for a running task, so `expiresAt` is nullable
-and lease expiration, renewal, reassignment, and fencing enforcement remain
-unimplemented for now.
+renewals keep both unchanged. Every ownership lease has a mandatory
+`expiresAt`; renewals extend it using PostgreSQL time, while takeover of an
+expired lease rotates `leaseToken`, increments `fencingToken`, and records the
+new worker on the same retained lease row. The expiration migration treats any
+legacy row with a missing expiration as already expired so recovery can
+reassign it safely.
 
 Generate the Prisma Client and apply the checked-in migration to a development
 database only after confirming `DATABASE_URL` points to the intended database:
@@ -120,7 +122,47 @@ database transaction and is released automatically on commit, rollback, or a
 process crash, so restarts do not leave stale scheduler ownership behind. The
 loop flags and cursors are local efficiency guards only. Outbox publication is
 similarly coordinated by an atomic `PENDING`/`FAILED`/stale-`PROCESSING`
-update guarded by the per-claim `lockedAt` timestamp.
+update guarded by the per-claim `lockedAt` timestamp and incremented `attempts`
+counter, so a publisher that lost its claim cannot acknowledge or record a
+failure over a newer publisher's claim.
+
+## Distributed coordination invariants
+
+The scheduler, API, and worker processes rely on PostgreSQL, not in-memory
+state or Redis, for coordination:
+
+1. PostgreSQL is the authoritative source of workflow execution, task
+   execution, attempt, outbox, worker ownership, and lease state.
+2. Redis/BullMQ is transport only. Losing, duplicating, or delaying a queue job
+   never changes authoritative task state by itself.
+3. Job delivery is at-least-once. A task or workflow may be dispatched more than
+   once.
+4. Duplicate queue deliveries are safe: conditional PostgreSQL claims ensure
+   only one worker owns a task execution at a time and stale deliveries become
+   no-ops.
+5. A task execution has at most one current lease owner, enforced by the unique
+   `ExecutionLease.taskExecutionId` row.
+6. Ownership generations use monotonically increasing fencing tokens. Takeover
+   atomically rotates `leaseToken`, increments `fencingToken`, and records the
+   new owner; renewals keep the same generation.
+7. Expired ownership cannot be renewed or used to persist results. Renewal,
+   heartbeat, completion, and failure all require the matching worker identity,
+   lease token, fencing generation, and an unexpired lease checked with
+   PostgreSQL time.
+8. Old ownership generations cannot mutate current task state, even if the
+   previous worker resumes after a newer owner takes over.
+9. Task attempts preserve execution history. Takeover retires the previous
+   running attempt as `TIMED_OUT` and starts the next attempt number rather
+   than overwriting history.
+10. Scheduler coordination works across independently running processes through
+    transaction-scoped workflow row locks, retained lease/attempt locks,
+    conditional updates, and the durable outbox.
+
+PostgreSQL fencing and lease checks protect authoritative database state; they
+cannot automatically prevent arbitrary external side effects. A handler that
+calls an external system still needs idempotency keys or downstream fencing
+support to avoid duplicate external operations when delivery or recovery
+replays work.
 
 ## Worker process
 
@@ -130,11 +172,18 @@ the PostgreSQL and Redis connection settings. It atomically claims queued task
 executions, creates a running task attempt, runs the registered handler, and
 persists its result or error. Each process gets a unique worker ID by default;
 set `WORKER_ID` to override it, using a different value for each running
-process. While a handler runs, the worker updates the task attempt heartbeat
-every 10 seconds. SIGTERM and SIGINT ask Nest to stop taking jobs and drain
-active handlers. `WORKER_SHUTDOWN_GRACE_PERIOD_MS` sets the shutdown deadline in
-milliseconds (default `30000`, allowed range `1000` to `300000`). If a handler
-exceeds the deadline, the process exits without persisting a false task result.
+process. Every claimed lease receives a fixed expiration duration from
+`WORKER_LEASE_DURATION_MS` (default `30000`, allowed range `3000` to
+`3600000`). While a handler runs, the worker renews the lease and updates the
+task attempt and worker heartbeats every `WORKER_HEARTBEAT_INTERVAL_MS`
+(default `10000`, allowed range `1000` to `3600000`, and it must be shorter
+than the lease duration). Renewals never overlap: the next tick is scheduled
+only after the previous transaction settles, and cleanup waits for an in-flight
+renewal before completion or failure is persisted. SIGTERM and SIGINT ask Nest
+to stop taking jobs and drain active handlers.
+`WORKER_SHUTDOWN_GRACE_PERIOD_MS` sets the shutdown deadline in milliseconds
+(default `30000`, allowed range `1000` to `300000`). If a handler exceeds the
+deadline, the process exits without persisting a false task result.
 
 The worker checks handler compatibility inside the claim transaction before
 creating an attempt. If no registered handler matches the job's `handlerKey`,
@@ -144,20 +193,31 @@ enforced per claim rather than at worker startup, so a published workflow that
 references an unregistered handler does not prevent the worker from consuming
 compatible work.
 
-The claim transaction also establishes explicit PostgreSQL worker ownership:
-the winning `QUEUED` to `RUNNING` conditional update, worker registration,
-unique `ExecutionLease` row for the task execution, and running `TaskAttempt`
-commit atomically. Duplicate deliveries lose the conditional claim and cannot
-create a second lease or attempt. Heartbeats and terminal completion/failure
-writes require the matching worker identity and active lease in PostgreSQL, so
-the database remains the authoritative owner even across independent worker
-processes. Lease expiration, renewal, reassignment, and fencing enforcement
-are intentionally not implemented in this batch.
+The claim transaction locks the `TaskExecution` row and establishes explicit
+PostgreSQL worker ownership: the conditional `QUEUED` to `RUNNING` update (or
+expired-lease takeover), worker registration, retained `ExecutionLease` row
+with its expiration and fencing generation, and running `TaskAttempt` commit
+atomically. Duplicate deliveries lose the claim and cannot create a second
+lease or attempt. Takeover increments `fencingToken` in PostgreSQL, rotates
+`leaseToken`, retires the previous running attempt as `TIMED_OUT`, and starts
+the next attempt number while preserving attempt history. Heartbeats, lease
+renewals, completion, and failure all require the matching worker identity,
+lease token, fencing generation, and an unexpired lease. An expired or
+superseded worker cannot renew, complete, or fail the task even if it resumes
+after a newer worker takes ownership.
 
-Automatic retry and automatic stale-worker recovery are not implemented. If a
-worker process exits or loses persistence after claiming a task, the task and
-attempt remain `RUNNING`. After confirming the exact attempt is abandoned,
-reconcile it without re-running its handler:
+When an active lease expires, the scheduler reconciliation transaction locks both
+the task execution and its lease row (skipping rows a renewal or claim is
+locking), marks the stale attempt `TIMED_OUT`, moves the task back to `QUEUED`,
+and creates a fresh dispatch outbox row in the same transaction so a replacement
+worker can claim the next attempt. Delivery remains at-least-once and external
+handler side effects are not exactly-once.
+
+Automatic task retry and automatic terminal failure of an orphaned task are not
+implemented. If a worker process exits or loses persistence after claiming a
+task, the lease eventually expires and scheduler recovery requeues the next
+attempt. To terminate the exact abandoned attempt manually instead of letting
+the lease expire, reconcile it without re-running its handler:
 
 ```bash
 npm run worker:reconcile-attempt -- <taskExecutionId> <attemptNumber> "reason"

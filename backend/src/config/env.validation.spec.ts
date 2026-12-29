@@ -106,6 +106,8 @@ describe('environment configuration', () => {
       REDIS_PORT: 6380,
       REDIS_PASSWORD: 'secret',
       WORKER_SHUTDOWN_GRACE_PERIOD_MS: 30_000,
+      WORKER_LEASE_DURATION_MS: 30_000,
+      WORKER_HEARTBEAT_INTERVAL_MS: 10_000,
     });
     expect(
       workerEnvironmentSchema.safeParse({
@@ -132,6 +134,23 @@ describe('environment configuration', () => {
     expect(
       workerEnvironmentSchema.safeParse({
         DATABASE_URL: 'https://localhost/database',
+      }).success,
+    ).toBe(false);
+    expect(
+      validateWorkerEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/flowforge',
+        WORKER_LEASE_DURATION_MS: '15000',
+        WORKER_HEARTBEAT_INTERVAL_MS: '5000',
+      }),
+    ).toMatchObject({
+      WORKER_LEASE_DURATION_MS: 15_000,
+      WORKER_HEARTBEAT_INTERVAL_MS: 5_000,
+    });
+    expect(
+      workerEnvironmentSchema.safeParse({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/flowforge',
+        WORKER_LEASE_DURATION_MS: '5000',
+        WORKER_HEARTBEAT_INTERVAL_MS: '5000',
       }).success,
     ).toBe(false);
   });

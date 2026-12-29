@@ -1,4 +1,5 @@
-import { Injectable, OnApplicationShutdown } from '@nestjs/common';
+import { Injectable, OnApplicationShutdown, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { TaskHeartbeatError } from './task-execution.errors.js';
 import type { TaskAttemptReference } from './task-execution.service.js';
 import { TaskExecutionService } from './task-execution.service.js';
@@ -75,8 +76,18 @@ export class TaskHeartbeatSession {
 @Injectable()
 export class TaskHeartbeatService implements OnApplicationShutdown {
   private readonly sessions = new Set<TaskHeartbeatSession>();
+  private readonly intervalMs: number;
 
-  constructor(private readonly taskExecutions: TaskExecutionService) {}
+  constructor(
+    private readonly taskExecutions: TaskExecutionService,
+    @Optional() config?: ConfigService,
+  ) {
+    this.intervalMs =
+      config?.get<number>(
+        'WORKER_HEARTBEAT_INTERVAL_MS',
+        TASK_HEARTBEAT_INTERVAL_MS,
+      ) ?? TASK_HEARTBEAT_INTERVAL_MS;
+  }
 
   start(
     taskExecutionId: string,
@@ -84,9 +95,12 @@ export class TaskHeartbeatService implements OnApplicationShutdown {
     workerId: string,
   ): TaskHeartbeatSession {
     let session: TaskHeartbeatSession;
+    // The session waits for each renewal to settle before scheduling the next
+    // one, preventing overlapping heartbeat and lease-renewal writes.
     session = new TaskHeartbeatSession(
-      () => this.taskExecutions.heartbeat(taskExecutionId, attempt, workerId),
+      () => this.taskExecutions.renewLease(taskExecutionId, attempt, workerId),
       () => this.sessions.delete(session),
+      this.intervalMs,
     );
     this.sessions.add(session);
     return session;

@@ -29,7 +29,10 @@ function createHarness() {
     status: WorkflowExecutionStatus.PENDING as WorkflowExecutionStatus,
   };
   const transaction = {
-    $queryRaw: vi.fn().mockResolvedValue([lockedExecution]),
+    $queryRaw: vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
+      const sql = strings.join(' ');
+      return sql.includes('FROM "WorkflowExecution"') ? [lockedExecution] : [];
+    }),
     workflowExecution: {
       findUnique: vi.fn(),
       updateMany: vi.fn(),
@@ -42,6 +45,9 @@ function createHarness() {
       findMany: vi.fn(),
       createMany: vi.fn(),
       updateMany: vi.fn(),
+    },
+    taskAttempt: {
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
   };
   const prisma = {
@@ -618,14 +624,18 @@ describe('SchedulerService', () => {
     ]);
     const outbox: unknown[] = [];
     const transaction = {
-      $queryRaw: vi.fn().mockResolvedValue([
-        {
-          id: 'execution-id',
-          organizationId: 'organization-id',
-          workflowVersionId: 'version-id',
-          status: WorkflowExecutionStatus.RUNNING,
-        },
-      ]),
+      $queryRaw: vi.fn().mockImplementation(async (strings: TemplateStringsArray) =>
+        strings.join(' ').includes('FROM "WorkflowExecution"')
+          ? [
+              {
+                id: 'execution-id',
+                organizationId: 'organization-id',
+                workflowVersionId: 'version-id',
+                status: WorkflowExecutionStatus.RUNNING,
+              },
+            ]
+          : [],
+      ),
       workflowExecution: {
         findUnique: vi.fn().mockResolvedValue({
           status: WorkflowExecutionStatus.RUNNING,
@@ -677,6 +687,9 @@ describe('SchedulerService', () => {
           },
         ]),
       },
+      taskAttempt: {
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
       outbox: {
         create: vi.fn().mockImplementation(async ({ data }) => {
           outbox.push(data);
@@ -713,10 +726,11 @@ describe('SchedulerService', () => {
       WorkflowExecutionStatus.RUNNING,
     );
 
-    expect(transaction.$queryRaw).toHaveBeenCalledOnce();
-    expect(transaction.$queryRaw.mock.calls[0]?.[0].join(' ')).toContain(
-      'FOR UPDATE SKIP LOCKED',
+    const lockQueries = transaction.$queryRaw.mock.calls.filter(([strings]) =>
+      strings.join(' ').includes('FROM "WorkflowExecution"'),
     );
+    expect(lockQueries).toHaveLength(1);
+    expect(lockQueries[0]?.[0].join(' ')).toContain('FOR UPDATE SKIP LOCKED');
     expect(tasks.get('task-b')?.status).toBe(TaskExecutionStatus.QUEUED);
     expect(transaction.taskExecution.updateMany).toHaveBeenNthCalledWith(
       1,
@@ -742,5 +756,78 @@ describe('SchedulerService', () => {
         payload: { taskExecutionId: 'exec-b' },
       }),
     ]);
+  });
+
+  it('requeues a running task whose lease expired and creates a fresh dispatch outbox row', async () => {
+    const { prisma, transaction, lockedExecution } = createHarness();
+    lockedExecution.status = WorkflowExecutionStatus.RUNNING;
+    transaction.workflowExecution.findUnique.mockResolvedValue({
+      status: WorkflowExecutionStatus.RUNNING,
+    });
+    transaction.taskExecution.findMany.mockImplementation(
+      async ({ where }: { where?: { status?: TaskExecutionStatus } }) =>
+        where?.status
+          ? []
+          : [{ status: TaskExecutionStatus.QUEUED }],
+    );
+    transaction.$queryRaw.mockImplementation(
+      async (strings: TemplateStringsArray) => {
+        const sql = strings.join(' ');
+        if (sql.includes('FROM "WorkflowExecution"')) return [lockedExecution];
+        if (sql.includes('ORDER BY te."createdAt"')) {
+          return [
+            {
+              id: 'expired-task',
+              attemptCount: 2,
+              leaseWorkerId: 'worker-a',
+              recoveredAt: new Date('2026-01-01T00:00:00.000Z'),
+            },
+          ];
+        }
+        return [];
+      },
+    );
+    const service = createScheduler(prisma);
+
+    await expect(service.reconcileExecution('execution-id')).resolves.toBe(
+      WorkflowExecutionStatus.RUNNING,
+    );
+
+    const recoveryQuery = transaction.$queryRaw.mock.calls
+      .map(([strings]) => strings.join(' '))
+      .find((sql) => sql.includes('ORDER BY te."createdAt"'));
+    expect(recoveryQuery).toContain('FOR UPDATE OF te, lease SKIP LOCKED');
+    expect(recoveryQuery).toContain('statement_timestamp() AS "recoveredAt"');
+    expect(transaction.taskAttempt.updateMany).toHaveBeenCalledWith({
+      where: {
+        taskExecutionId: 'expired-task',
+        attemptNumber: 2,
+        status: 'RUNNING',
+      },
+      data: {
+        status: 'TIMED_OUT',
+        completedAt: expect.any(Date),
+        error: {
+          name: 'TaskLeaseExpiredError',
+          message: 'Task lease expired for worker worker-a',
+        },
+      },
+    });
+    expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'expired-task',
+        status: TaskExecutionStatus.RUNNING,
+        attemptCount: 2,
+      },
+      data: { status: TaskExecutionStatus.QUEUED },
+    });
+    expect(transaction.outbox.create).toHaveBeenCalledWith({
+      data: {
+        eventType: 'task.execution.dispatch',
+        aggregateType: 'TaskExecution',
+        aggregateId: 'expired-task',
+        payload: { taskExecutionId: 'expired-task' },
+      },
+    });
   });
 });

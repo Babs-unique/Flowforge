@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import {
   DependencyCondition,
   Prisma,
+  TaskAttemptStatus,
   TaskExecutionStatus,
   WorkflowExecutionStatus,
 } from '../generated/prisma/client.js';
@@ -13,6 +14,13 @@ interface LockedWorkflowExecution {
   organizationId: string;
   workflowVersionId: string;
   status: WorkflowExecutionStatus;
+}
+
+interface ExpiredLeaseTaskRow {
+  id: string;
+  attemptCount: number;
+  leaseWorkerId: string;
+  recoveredAt: Date;
 }
 
 @Injectable()
@@ -93,6 +101,15 @@ export class SchedulerService {
       );
       if (status !== WorkflowExecutionStatus.RUNNING) return status;
 
+      // Expired running leases are requeued with a durable dispatch row while
+      // the workflow execution lock is held. Recovery locks each lease row as
+      // well as its task row so a concurrent renewal cannot be overwritten by a
+      // stale expiration snapshot. The next claim reuses the lease row,
+      // advances its fencing token, and starts a new attempt.
+      await this.recoverExpiredLeasesInTransaction(
+        transaction,
+        workflowExecutionId,
+      );
       await this.releaseReadyDependents(transaction, workflowExecutionId);
       await this.dispatchReadyTasksInTransaction(
         transaction,
@@ -104,6 +121,73 @@ export class SchedulerService {
       );
       return status;
     });
+  }
+
+  private async recoverExpiredLeasesInTransaction(
+    transaction: Prisma.TransactionClient,
+    workflowExecutionId: string,
+  ): Promise<number> {
+    const expiredTasks = await transaction.$queryRaw<ExpiredLeaseTaskRow[]>`
+      SELECT
+        te."id" AS "id",
+        te."attemptCount" AS "attemptCount",
+        lease."workerId" AS "leaseWorkerId",
+        statement_timestamp() AS "recoveredAt"
+      FROM "TaskExecution" te
+      INNER JOIN "ExecutionLease" lease
+        ON lease."taskExecutionId" = te."id"
+      WHERE te."workflowExecutionId" = ${workflowExecutionId}::uuid
+        AND te."status" = 'RUNNING'
+        AND lease."expiresAt" <= statement_timestamp()
+      ORDER BY te."createdAt" ASC
+      FOR UPDATE OF te, lease SKIP LOCKED
+    `;
+
+    let recovered = 0;
+    const recoveredAt = expiredTasks[0]?.recoveredAt ?? new Date();
+    for (const task of expiredTasks) {
+      await transaction.taskAttempt.updateMany({
+        where: {
+          taskExecutionId: task.id,
+          attemptNumber: task.attemptCount,
+          status: TaskAttemptStatus.RUNNING,
+        },
+        data: {
+          status: TaskAttemptStatus.TIMED_OUT,
+          completedAt: recoveredAt,
+          error: {
+            name: 'TaskLeaseExpiredError',
+            message: `Task lease expired for worker ${task.leaseWorkerId}`,
+          },
+        },
+      });
+
+      const requeued = await transaction.taskExecution.updateMany({
+        where: {
+          id: task.id,
+          status: TaskExecutionStatus.RUNNING,
+          attemptCount: task.attemptCount,
+        },
+        data: { status: TaskExecutionStatus.QUEUED },
+      });
+      if (requeued.count !== 1) {
+        throw new Error(
+          `Expired task execution ${task.id} changed during recovery`,
+        );
+      }
+
+      await transaction.outbox.create({
+        data: {
+          eventType: 'task.execution.dispatch',
+          aggregateType: 'TaskExecution',
+          aggregateId: task.id,
+          payload: { taskExecutionId: task.id },
+        },
+      });
+      recovered += 1;
+    }
+
+    return recovered;
   }
 
   private async releaseReadyDependents(

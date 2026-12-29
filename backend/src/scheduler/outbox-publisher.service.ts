@@ -119,6 +119,7 @@ export class OutboxPublisherService {
         },
       });
       if (claim.count !== 1) continue;
+      const claimedAttempt = candidate.attempts + 1;
 
       try {
         const payload = candidate.payload as Prisma.JsonObject;
@@ -137,6 +138,7 @@ export class OutboxPublisherService {
             id: candidate.id,
             status: OutboxStatus.PROCESSING,
             lockedAt: claimAt,
+            attempts: claimedAttempt,
           },
           data: {
             status: OutboxStatus.PUBLISHED,
@@ -149,9 +151,8 @@ export class OutboxPublisherService {
         if (acknowledgement.count !== 1) continue;
         published += 1;
       } catch (error) {
-        const attempts = candidate.attempts + 1;
         const delay = Math.min(
-          1000 * 2 ** Math.min(attempts - 1, 18),
+          1000 * 2 ** Math.min(claimedAttempt - 1, 18),
           MAX_RETRY_DELAY_MS,
         );
         const message = error instanceof Error ? error.message : String(error);
@@ -160,6 +161,7 @@ export class OutboxPublisherService {
             id: candidate.id,
             status: OutboxStatus.PROCESSING,
             lockedAt: claimAt,
+            attempts: claimedAttempt,
           },
           data: {
             status: OutboxStatus.FAILED,

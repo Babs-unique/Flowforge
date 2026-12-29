@@ -12,7 +12,10 @@ import {
   TaskResultSerializationError,
 } from '../execution/task-execution.errors.js';
 import { TaskHeartbeatService } from '../execution/task-heartbeat.service.js';
-import { TaskExecutionService } from '../execution/task-execution.service.js';
+import {
+  TaskExecutionService,
+  type TaskAttemptReference,
+} from '../execution/task-execution.service.js';
 import { WorkerIdentityService } from './worker-identity.service.js';
 
 export interface TaskExecutionJobPayload {
@@ -162,7 +165,7 @@ export class WorkerProcessor extends WorkerHost {
 
   private async persistFailure(
     taskExecutionId: string,
-    attempt: { id: string; attemptNumber: number },
+    attempt: TaskAttemptReference,
     handlerError: unknown,
   ): Promise<void> {
     try {

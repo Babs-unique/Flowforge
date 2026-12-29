@@ -148,19 +148,41 @@ export const environmentSchema = z
 
 // Keep worker-only configuration independent from API secrets while validating
 // the process identity and bounded shutdown-drain period at startup.
-export const workerEnvironmentSchema = z.object({
-  WORKER_ID: z.string().trim().min(1).max(128).optional(),
-  WORKER_SHUTDOWN_GRACE_PERIOD_MS: z.coerce
-    .number()
-    .int()
-    .min(1_000)
-    .max(300_000)
-    .default(30_000),
-  DATABASE_URL: databaseUrl,
-  REDIS_HOST: redisHost,
-  REDIS_PORT: redisPort,
-  REDIS_PASSWORD: redisPassword,
-});
+export const workerEnvironmentSchema = z
+  .object({
+    WORKER_ID: z.string().trim().min(1).max(128).optional(),
+    WORKER_SHUTDOWN_GRACE_PERIOD_MS: z.coerce
+      .number()
+      .int()
+      .min(1_000)
+      .max(300_000)
+      .default(30_000),
+    WORKER_LEASE_DURATION_MS: z.coerce
+      .number()
+      .int()
+      .min(3_000)
+      .max(3_600_000)
+      .default(30_000),
+    WORKER_HEARTBEAT_INTERVAL_MS: z.coerce
+      .number()
+      .int()
+      .min(1_000)
+      .max(3_600_000)
+      .default(10_000),
+    DATABASE_URL: databaseUrl,
+    REDIS_HOST: redisHost,
+    REDIS_PORT: redisPort,
+    REDIS_PASSWORD: redisPassword,
+  })
+  .superRefine((env, context) => {
+    if (env.WORKER_HEARTBEAT_INTERVAL_MS >= env.WORKER_LEASE_DURATION_MS) {
+      context.addIssue({
+        code: 'custom',
+        path: ['WORKER_HEARTBEAT_INTERVAL_MS'],
+        message: 'must be shorter than WORKER_LEASE_DURATION_MS',
+      });
+    }
+  });
 
 // The standalone scheduler needs database and Redis access plus its batch,
 // polling, and bounded shutdown settings; it does not require API secrets.

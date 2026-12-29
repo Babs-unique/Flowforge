@@ -80,6 +80,8 @@ describe('WorkerProcessor', () => {
         attemptNumber: 2,
         status: 'RUNNING',
         startedAt: new Date(),
+        leaseToken: '11111111-1111-4111-8111-111111111111',
+        fencingToken: 2n,
       },
       handlerKey: 'echo',
       configuration: { message: 'hello' },
@@ -109,14 +111,24 @@ describe('WorkerProcessor', () => {
     );
     expect(heartbeats.start).toHaveBeenCalledWith(
       taskExecutionId,
-      expect.objectContaining({ id: 'attempt-id', attemptNumber: 2 }),
+      expect.objectContaining({
+        id: 'attempt-id',
+        attemptNumber: 2,
+        leaseToken: '11111111-1111-4111-8111-111111111111',
+        fencingToken: 2n,
+      }),
       'worker-test-1',
     );
     expect(heartbeatSession.stop).toHaveBeenCalled();
     expect(handler.handle).toHaveBeenCalledWith({ message: 'hello' });
     expect(taskExecutions.complete).toHaveBeenCalledWith(
       taskExecutionId,
-      expect.objectContaining({ id: 'attempt-id', attemptNumber: 2 }),
+      expect.objectContaining({
+        id: 'attempt-id',
+        attemptNumber: 2,
+        leaseToken: '11111111-1111-4111-8111-111111111111',
+        fencingToken: 2n,
+      }),
       { value: 7 },
       'worker-test-1',
     );

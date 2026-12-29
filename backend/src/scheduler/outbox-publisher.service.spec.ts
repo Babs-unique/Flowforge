@@ -83,6 +83,7 @@ describe('OutboxPublisherService', () => {
         id: 'outbox-id',
         status: OutboxStatus.PROCESSING,
         lockedAt: claimAt,
+        attempts: 1,
       },
       data: {
         status: OutboxStatus.PUBLISHED,
@@ -111,6 +112,7 @@ describe('OutboxPublisherService', () => {
           id: 'outbox-id',
           status: OutboxStatus.PROCESSING,
           lockedAt: expect.any(Date),
+          attempts: 1,
         }),
         data: expect.objectContaining({
           status: OutboxStatus.FAILED,
@@ -193,6 +195,7 @@ describe('OutboxPublisherService', () => {
           id: 'outbox-id',
           status: OutboxStatus.PROCESSING,
           lockedAt: claimAt,
+          attempts: 1,
         },
       }),
     );
@@ -243,6 +246,7 @@ describe('OutboxPublisherService', () => {
           id: 'outbox-id',
           status: OutboxStatus.PROCESSING,
           lockedAt: claimAt,
+          attempts: 1,
         },
       }),
     );
