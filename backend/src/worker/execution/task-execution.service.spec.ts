@@ -1,10 +1,15 @@
 import {
+  Prisma,
   TaskAttemptStatus,
   TaskExecutionStatus,
   WorkflowExecutionStatus,
 } from '../../generated/prisma/client.js';
 import type { PrismaService } from '../../prisma/prisma.service.js';
-import { TaskResultSerializationError } from './task-execution.errors.js';
+import {
+  NonRetryableTaskError,
+  RetryableTaskError,
+  TaskResultSerializationError,
+} from './task-execution.errors.js';
 import {
   DEFAULT_TASK_LEASE_DURATION_MS,
   TaskExecutionService,
@@ -75,6 +80,8 @@ function createService(
     taskUpdateCounts?: number[];
     attemptUpdateCounts?: number[];
     attemptCount?: number;
+    taskExecution?: Record<string, unknown>;
+    leaseUpdateCount?: number;
   } = {},
 ) {
   const now = options.now ?? dbNow;
@@ -104,6 +111,16 @@ function createService(
       return [];
     }),
     taskExecution: {
+      findUnique: vi.fn().mockResolvedValue({
+        workflowExecutionId: 'workflow-execution-id',
+        maxAttempts: 4,
+        retryInitialDelaySeconds: 5,
+        retryMaxDelaySeconds: 300,
+        retryBackoffMultiplier: 2,
+        retryJitterRatio: 0,
+        workflowExecution: { status: WorkflowExecutionStatus.RUNNING },
+        ...options.taskExecution,
+      }),
       updateMany: vi.fn().mockImplementation(async () => ({
         count: taskUpdateCounts.shift() ?? 1,
       })),
@@ -126,6 +143,9 @@ function createService(
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     executionLease: {
+      updateMany: vi
+        .fn()
+        .mockResolvedValue({ count: options.leaseUpdateCount ?? 1 }),
       create: vi.fn().mockImplementation(async ({ data }) => ({
         id: 'lease-id',
         workerId: data.workerId,
@@ -210,6 +230,10 @@ describe('TaskExecutionService', () => {
         data: {
           status: TaskExecutionStatus.RUNNING,
           startedAt: dbNow,
+          completedAt: null,
+          nextRetryAt: null,
+          error: Prisma.DbNull,
+          result: Prisma.DbNull,
           attemptCount: { increment: 1 },
         },
       });
@@ -317,7 +341,7 @@ describe('TaskExecutionService', () => {
       expect(transaction.taskAttempt.create).not.toHaveBeenCalled();
     });
 
-    it('takes over an expired running lease by advancing the fencing token on the same row', async () => {
+    it('does not claim a running task with an expired lease before scheduler recovery retires it', async () => {
       const { service, transaction } = createService({
         taskRows: [
           taskRow({
@@ -339,58 +363,16 @@ describe('TaskExecutionService', () => {
         ],
       });
 
-      const result = await service.claim('task-execution-id', 'worker-b');
-
-      expect(result).toMatchObject({
-        claimed: true,
-        attempt: {
-          attemptNumber: 2,
-          leaseToken: newLeaseToken,
-          fencingToken: 2n,
-        },
-        lease: {
-          workerId: 'worker-b',
-          leaseToken: newLeaseToken,
-          fencingToken: 2n,
-        },
+      await expect(
+        service.claim('task-execution-id', 'worker-b'),
+      ).resolves.toEqual({
+        claimed: false,
+        reason: 'task-not-claimable',
       });
-      expect(transaction.taskAttempt.updateMany).toHaveBeenCalledWith({
-        where: {
-          taskExecutionId: 'task-execution-id',
-          status: TaskAttemptStatus.RUNNING,
-        },
-        data: {
-          status: TaskAttemptStatus.TIMED_OUT,
-          completedAt: dbNow,
-          error: {
-            name: 'TaskLeaseExpiredError',
-            message: 'Task lease expired for worker worker-a',
-          },
-        },
-      });
+      expect(transaction.taskExecution.updateMany).not.toHaveBeenCalled();
       expect(transaction.executionLease.create).not.toHaveBeenCalled();
-      const takeoverSql = transaction.$queryRaw.mock.calls
-        .map(([strings]) => strings.join(' '))
-        .find((sql) => sql.includes('gen_random_uuid()'));
-      expect(takeoverSql).toContain('"fencingToken" = "fencingToken" + 1');
-      expect(takeoverSql).toContain(
-        '"expiresAt" <= statement_timestamp()',
-      );
-      const takeoverCallIndex = transaction.$queryRaw.mock.calls.findIndex(
-        ([strings]) => strings.join(' ').includes('gen_random_uuid()'),
-      );
-      expect(
-        transaction.$queryRaw.mock.invocationCallOrder[takeoverCallIndex],
-      ).toBeLessThan(
-        transaction.taskAttempt.updateMany.mock.invocationCallOrder[0] ?? 0,
-      );
-      expect(transaction.taskAttempt.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          attemptNumber: 2,
-          workerId: 'worker-b',
-        }),
-        select: expect.any(Object),
-      });
+      expect(transaction.taskAttempt.updateMany).not.toHaveBeenCalled();
+      expect(transaction.taskAttempt.create).not.toHaveBeenCalled();
     });
 
     it('reassigns an expired retained lease when claiming a requeued task', async () => {
@@ -421,6 +403,11 @@ describe('TaskExecutionService', () => {
         lease: { fencingToken: 2n, leaseToken: newLeaseToken },
       });
       expect(transaction.executionLease.create).not.toHaveBeenCalled();
+      const takeoverSql = transaction.$queryRaw.mock.calls
+        .map(([strings]) => strings.join(' '))
+        .find((sql) => sql.includes('gen_random_uuid()'));
+      expect(takeoverSql).toContain('"fencingToken" = "fencingToken" + 1');
+      expect(takeoverSql).toContain('"expiresAt" <= statement_timestamp()');
       expect(transaction.taskAttempt.create).toHaveBeenCalledWith({
         data: expect.objectContaining({ attemptNumber: 2 }),
         select: expect.any(Object),
@@ -676,6 +663,8 @@ describe('TaskExecutionService', () => {
         data: {
           status: TaskExecutionStatus.COMPLETED,
           result,
+          error: Prisma.DbNull,
+          nextRetryAt: null,
           completedAt: dbNow,
         },
       });
@@ -690,6 +679,7 @@ describe('TaskExecutionService', () => {
         data: {
           status: TaskAttemptStatus.COMPLETED,
           result,
+          error: Prisma.DbNull,
           completedAt: dbNow,
         },
       });
@@ -764,7 +754,9 @@ describe('TaskExecutionService', () => {
     });
 
     it('persists a sanitized handler error only for the current fenced owner', async () => {
-      const { service, transaction } = createService();
+      const { service, transaction } = createService({
+        taskExecution: { maxAttempts: 1 },
+      });
       const circular: { self?: unknown } = {};
       circular.self = circular;
 
@@ -796,10 +788,17 @@ describe('TaskExecutionService', () => {
           error: {
             name: 'TaskHandlerError',
             message: 'Task handler threw a non-Error value',
+            category: 'handler',
+            retryable: true,
+            attempt: 3,
+            maxAttempts: 1,
+            retryExhausted: true,
           },
+          nextRetryAt: null,
           completedAt: dbNow,
         },
       });
+      expect(transaction.executionLease.updateMany).not.toHaveBeenCalled();
       expect(transaction.taskAttempt.updateMany).toHaveBeenCalledWith({
         where: {
           id: 'attempt-3',
@@ -813,10 +812,243 @@ describe('TaskExecutionService', () => {
           error: {
             name: 'TaskHandlerError',
             message: 'Task handler threw a non-Error value',
+            category: 'handler',
+            retryable: true,
+            attempt: 3,
+            maxAttempts: 1,
+            retryExhausted: true,
           },
           completedAt: dbNow,
         },
       });
+    });
+
+    it('schedules a retry with backoff, structured error data, and a retired lease', async () => {
+      const { service, transaction } = createService({
+        taskExecution: {
+          maxAttempts: 4,
+          retryInitialDelaySeconds: 5,
+          retryMaxDelaySeconds: 300,
+          retryBackoffMultiplier: 2,
+          retryJitterRatio: 0,
+        },
+      });
+      const warn = vi
+        .spyOn(
+          (service as unknown as { logger: { warn: (value: string) => void } })
+            .logger,
+          'warn',
+        )
+        .mockImplementation(() => undefined);
+
+      await expect(
+        service.fail(
+          'task-execution-id',
+          attemptReference({ id: 'attempt-2', attemptNumber: 2 }),
+          new RetryableTaskError('temporary outage', { code: 'TEMP_FAILURE' }),
+          'worker-1',
+        ),
+      ).resolves.toBe(true);
+
+      expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'task-execution-id',
+          status: TaskExecutionStatus.RUNNING,
+          attemptCount: 2,
+          lease: {
+            is: {
+              workerId: 'worker-1',
+              leaseToken: oldLeaseToken,
+              fencingToken: 1n,
+              expiresAt: { gt: dbNow },
+            },
+          },
+        },
+        data: {
+          status: TaskExecutionStatus.RETRY_WAIT,
+          error: {
+            name: 'RetryableTaskError',
+            message: 'temporary outage',
+            category: 'handler',
+            retryable: true,
+            code: 'TEMP_FAILURE',
+            attempt: 2,
+            maxAttempts: 4,
+          },
+          nextRetryAt: new Date(dbNow.getTime() + 10_000),
+          completedAt: null,
+        },
+      });
+      expect(transaction.executionLease.updateMany).toHaveBeenCalledWith({
+        where: {
+          taskExecutionId: 'task-execution-id',
+          workerId: 'worker-1',
+          leaseToken: oldLeaseToken,
+          fencingToken: 1n,
+          expiresAt: { gt: dbNow },
+        },
+        data: { expiresAt: dbNow },
+      });
+      expect(transaction.taskAttempt.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'attempt-2',
+          taskExecutionId: 'task-execution-id',
+          attemptNumber: 2,
+          workerId: 'worker-1',
+          status: TaskAttemptStatus.RUNNING,
+        },
+        data: {
+          status: TaskAttemptStatus.FAILED,
+          error: {
+            name: 'RetryableTaskError',
+            message: 'temporary outage',
+            category: 'handler',
+            retryable: true,
+            code: 'TEMP_FAILURE',
+            attempt: 2,
+            maxAttempts: 4,
+          },
+          completedAt: dbNow,
+        },
+      });
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('"event":"task.retry.scheduled"'),
+      );
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('"attemptNumber":2'),
+      );
+    });
+
+    it('terminally fails a non-retryable handler error without consuming the retry allowance', async () => {
+      const { service, transaction } = createService({
+        taskExecution: { maxAttempts: 4 },
+      });
+      const warn = vi
+        .spyOn(
+          (service as unknown as { logger: { warn: (value: string) => void } })
+            .logger,
+          'warn',
+        )
+        .mockImplementation(() => undefined);
+
+      await expect(
+        service.fail(
+          'task-execution-id',
+          attemptReference({ id: 'attempt-1', attemptNumber: 1 }),
+          new NonRetryableTaskError('invalid request'),
+          'worker-1',
+        ),
+      ).resolves.toBe(true);
+
+      expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: {
+            status: TaskExecutionStatus.FAILED,
+            error: {
+              name: 'NonRetryableTaskError',
+              message: 'invalid request',
+              category: 'handler',
+              retryable: false,
+              code: 'TASK_HANDLER_ERROR',
+              attempt: 1,
+              maxAttempts: 4,
+            },
+            nextRetryAt: null,
+            completedAt: dbNow,
+          },
+        }),
+      );
+      expect(transaction.executionLease.updateMany).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('"event":"task.failure.non_retryable"'),
+      );
+    });
+
+    it('terminally fails and logs exhaustion when the last allowed attempt fails', async () => {
+      const { service, transaction } = createService({
+        taskExecution: { maxAttempts: 2 },
+      });
+      const warn = vi
+        .spyOn(
+          (service as unknown as { logger: { warn: (value: string) => void } })
+            .logger,
+          'warn',
+        )
+        .mockImplementation(() => undefined);
+
+      await expect(
+        service.fail(
+          'task-execution-id',
+          attemptReference({ id: 'attempt-2', attemptNumber: 2 }),
+          new Error('still broken'),
+          'worker-1',
+        ),
+      ).resolves.toBe(true);
+
+      expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: TaskExecutionStatus.FAILED,
+            nextRetryAt: null,
+            completedAt: dbNow,
+            error: expect.objectContaining({
+              retryable: true,
+              attempt: 2,
+              maxAttempts: 2,
+              retryExhausted: true,
+            }),
+          }),
+        }),
+      );
+      expect(transaction.executionLease.updateMany).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('"event":"task.retry.exhausted"'),
+      );
+    });
+
+    it('does not schedule a retry after the workflow has already stopped running', async () => {
+      const { service, transaction } = createService({
+        taskExecution: {
+          maxAttempts: 4,
+          workflowExecution: { status: WorkflowExecutionStatus.FAILED },
+        },
+      });
+
+      await expect(
+        service.fail(
+          'task-execution-id',
+          attemptReference(),
+          new Error('late failure'),
+          'worker-1',
+        ),
+      ).resolves.toBe(true);
+
+      expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: TaskExecutionStatus.FAILED,
+            nextRetryAt: null,
+          }),
+        }),
+      );
+      expect(transaction.executionLease.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('returns false when retry scheduling loses the lease guard', async () => {
+      const { service, transaction } = createService({
+        taskExecution: { maxAttempts: 4 },
+        leaseUpdateCount: 0,
+      });
+
+      await expect(
+        service.fail(
+          'task-execution-id',
+          attemptReference(),
+          new Error('temporary'),
+          'worker-1',
+        ),
+      ).resolves.toBe(false);
+      expect(transaction.taskAttempt.updateMany).not.toHaveBeenCalled();
     });
 
     it('rejects non-serializable handler results before opening a transaction', async () => {
@@ -858,6 +1090,9 @@ describe('TaskExecutionService', () => {
             name: 'OrphanedTaskAttemptError',
             message:
               'Orphaned attempt 2 reconciled: worker exited before persisting',
+            category: 'timeout',
+            retryable: false,
+            code: 'ORPHANED_TASK_ATTEMPT',
           },
           completedAt: expect.any(Date),
         },
@@ -874,6 +1109,9 @@ describe('TaskExecutionService', () => {
             name: 'OrphanedTaskAttemptError',
             message:
               'Orphaned attempt 2 reconciled: worker exited before persisting',
+            category: 'timeout',
+            retryable: false,
+            code: 'ORPHANED_TASK_ATTEMPT',
           },
           completedAt: expect.any(Date),
         },

@@ -7,6 +7,11 @@ import {
   TASK_EXECUTION_QUEUE,
 } from '../../scheduler/scheduler.constants.js';
 import { TaskHandlerRegistry } from '../handlers/task-handler-registry.service.js';
+import type { TaskHandlerContext } from '../handlers/task-handler.interface.js';
+import {
+  toSafeErrorMessage,
+  toSafeErrorName,
+} from '../../common/sanitization.js';
 import {
   TaskExecutionPersistenceError,
   TaskResultSerializationError,
@@ -71,11 +76,29 @@ export class WorkerProcessor extends WorkerHost {
 
   async process(job: Job): Promise<void> {
     const { taskExecutionId } = validateTaskExecutionJob(job);
-    const claim = await this.taskExecutions.claim(
-      taskExecutionId,
-      this.workerIdentity.workerId,
-      (handlerKey) => this.handlers.has(handlerKey),
-    );
+    let claim: Awaited<ReturnType<TaskExecutionService['claim']>>;
+    try {
+      claim = await this.taskExecutions.claim(
+        taskExecutionId,
+        this.workerIdentity.workerId,
+        (handlerKey) => this.handlers.has(handlerKey),
+      );
+    } catch (error) {
+      this.logger.error(
+        JSON.stringify({
+          event: 'worker.database.failure',
+          operation: 'claim',
+          taskExecutionId,
+          workerId: this.workerIdentity.workerId,
+          errorName: toSafeErrorName(error),
+          error: toSafeErrorMessage(
+            error,
+            'Could not claim task execution',
+          ),
+        }),
+      );
+      throw error;
+    }
     if (!claim.claimed) {
       if (claim.reason === 'unsupported-handler') {
         this.logger.error(
@@ -117,7 +140,15 @@ export class WorkerProcessor extends WorkerHost {
       let handlerError: unknown;
       try {
         const handler = this.handlers.resolve(claim.handlerKey);
-        result = await handler.handle(claim.configuration);
+        const context: TaskHandlerContext = {
+          taskExecutionId,
+          workflowExecutionId: claim.workflowExecutionId,
+          taskKey: claim.taskKey,
+          attemptId: claim.attempt.id,
+          attemptNumber: claim.attempt.attemptNumber,
+          idempotencyKey: `task-execution:${taskExecutionId}`,
+        };
+        result = await handler.handle(claim.configuration, context);
       } catch (error) {
         handlerFailed = true;
         handlerError = error;
@@ -125,6 +156,34 @@ export class WorkerProcessor extends WorkerHost {
 
       await heartbeat.stop();
       if (heartbeat.failed) {
+        this.logger.error(
+          JSON.stringify({
+            event: 'task.ownership.lost',
+            action: 'heartbeat',
+            taskExecutionId,
+            attemptId: claim.attempt.id,
+            attemptNumber: claim.attempt.attemptNumber,
+            workerId: this.workerIdentity.workerId,
+            error: toSafeErrorMessage(
+              heartbeat.failure,
+              'Heartbeat failed for task execution',
+            ),
+          }),
+        );
+        this.logger.error(
+          JSON.stringify({
+            event: 'worker.database.failure',
+            operation: 'heartbeat',
+            taskExecutionId,
+            attemptId: claim.attempt.id,
+            attemptNumber: claim.attempt.attemptNumber,
+            workerId: this.workerIdentity.workerId,
+            error: toSafeErrorMessage(
+              heartbeat.failure,
+              'Heartbeat failed for task execution',
+            ),
+          }),
+        );
         throw new TaskExecutionPersistenceError(
           `Heartbeat failed for task execution ${taskExecutionId}`,
           { cause: heartbeat.failure },
@@ -144,6 +203,17 @@ export class WorkerProcessor extends WorkerHost {
           this.workerIdentity.workerId,
         );
         if (!completed) {
+          this.logger.warn(
+            JSON.stringify({
+              event: 'task.ownership.lost',
+              action: 'complete',
+              taskExecutionId,
+              attemptId: claim.attempt.id,
+              attemptNumber: claim.attempt.attemptNumber,
+              workerId: this.workerIdentity.workerId,
+              reason: 'lease-or-state-no-longer-current',
+            }),
+          );
           throw new TaskExecutionPersistenceError(
             `Could not complete task execution ${taskExecutionId}: its running attempt is no longer current`,
           );
@@ -151,6 +221,20 @@ export class WorkerProcessor extends WorkerHost {
       } catch (error) {
         if (!(error instanceof TaskResultSerializationError)) {
           if (error instanceof TaskExecutionPersistenceError) throw error;
+          this.logger.error(
+            JSON.stringify({
+              event: 'worker.database.failure',
+              operation: 'complete',
+              taskExecutionId,
+              attemptId: claim.attempt.id,
+              attemptNumber: claim.attempt.attemptNumber,
+              workerId: this.workerIdentity.workerId,
+              error: toSafeErrorMessage(
+                error,
+                'Could not persist completion for task execution',
+              ),
+            }),
+          );
           throw new TaskExecutionPersistenceError(
             `Could not persist completion for task execution ${taskExecutionId}`,
             { cause: error },
@@ -176,12 +260,37 @@ export class WorkerProcessor extends WorkerHost {
         this.workerIdentity.workerId,
       );
       if (!failed) {
+        this.logger.warn(
+          JSON.stringify({
+            event: 'task.ownership.lost',
+            action: 'fail',
+            taskExecutionId,
+            attemptId: attempt.id,
+            attemptNumber: attempt.attemptNumber,
+            workerId: this.workerIdentity.workerId,
+            reason: 'lease-or-state-no-longer-current',
+          }),
+        );
         throw new TaskExecutionPersistenceError(
           `Could not persist failure for task execution ${taskExecutionId}: its running attempt is no longer current`,
         );
       }
     } catch (error) {
       if (error instanceof TaskExecutionPersistenceError) throw error;
+      this.logger.error(
+        JSON.stringify({
+          event: 'worker.database.failure',
+          operation: 'fail',
+          taskExecutionId,
+          attemptId: attempt.id,
+          attemptNumber: attempt.attemptNumber,
+          workerId: this.workerIdentity.workerId,
+          error: toSafeErrorMessage(
+            error,
+            'Could not persist failure for task execution',
+          ),
+        }),
+      );
       throw new TaskExecutionPersistenceError(
         `Could not persist failure for task execution ${taskExecutionId}`,
         { cause: error },

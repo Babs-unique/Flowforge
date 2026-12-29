@@ -151,18 +151,29 @@ state or Redis, for coordination:
    PostgreSQL time.
 8. Old ownership generations cannot mutate current task state, even if the
    previous worker resumes after a newer owner takes over.
-9. Task attempts preserve execution history. Takeover retires the previous
-   running attempt as `TIMED_OUT` and starts the next attempt number rather
-   than overwriting history.
+9. Task attempts preserve execution history. Every claim creates a new
+   `TaskAttempt`; recovery marks the abandoned attempt `TIMED_OUT` and worker
+   failures mark the failed attempt `FAILED`. No attempt row is reused.
 10. Scheduler coordination works across independently running processes through
     transaction-scoped workflow row locks, retained lease/attempt locks,
     conditional updates, and the durable outbox.
+11. A retry is not dispatched until PostgreSQL time reaches `nextRetryAt`.
+    Retries reuse the task lifecycle `RUNNING -> RETRY_WAIT -> READY -> QUEUED
+    -> RUNNING`, and a scheduler promotes due retries and creates the dispatch
+    outbox row in the same transaction as the workflow row lock.
+12. PostgreSQL remains the authority for workflow aggregation. `RETRY_WAIT`,
+    `READY`, `QUEUED`, `RUNNING`, and `BLOCKED` tasks keep a workflow
+    `RUNNING`; any terminal `FAILED` task makes it `FAILED`; only all tasks
+    `COMPLETED` makes it `COMPLETED`. Dependents are released only when every
+    predecessor is `COMPLETED`, so a failed prerequisite never starts its
+    dependents even if a task can be re-run manually in the future.
 
 PostgreSQL fencing and lease checks protect authoritative database state; they
 cannot automatically prevent arbitrary external side effects. A handler that
 calls an external system still needs idempotency keys or downstream fencing
 support to avoid duplicate external operations when delivery or recovery
-replays work.
+replays work. This system does not claim exactly-once execution or exactly-once
+external side effects.
 
 ## Worker process
 
@@ -194,30 +205,32 @@ references an unregistered handler does not prevent the worker from consuming
 compatible work.
 
 The claim transaction locks the `TaskExecution` row and establishes explicit
-PostgreSQL worker ownership: the conditional `QUEUED` to `RUNNING` update (or
-expired-lease takeover), worker registration, retained `ExecutionLease` row
-with its expiration and fencing generation, and running `TaskAttempt` commit
+PostgreSQL worker ownership: only a `QUEUED` task with no active lease (or a
+retained expired lease from a prior generation) is claimable; then the
+conditional update, worker registration, retained `ExecutionLease` row with
+its expiration and fencing generation, and running `TaskAttempt` commit
 atomically. Duplicate deliveries lose the claim and cannot create a second
-lease or attempt. Takeover increments `fencingToken` in PostgreSQL, rotates
-`leaseToken`, retires the previous running attempt as `TIMED_OUT`, and starts
-the next attempt number while preserving attempt history. Heartbeats, lease
-renewals, completion, and failure all require the matching worker identity,
-lease token, fencing generation, and an unexpired lease. An expired or
-superseded worker cannot renew, complete, or fail the task even if it resumes
-after a newer worker takes ownership.
+lease or attempt. Expired running tasks are not taken over directly by queue
+deliveries; the scheduler retires them first according to the retry policy.
+Claiming a requeued retry increments `fencingToken` in PostgreSQL, rotates
+`leaseToken`, and starts the next attempt number while preserving attempt
+history. Heartbeats, lease renewals, completion, and failure all require the
+matching worker identity, lease token, fencing generation, and an unexpired
+lease. An expired or superseded worker cannot renew, complete, or fail the
+task even if it resumes after a newer worker takes ownership.
 
 When an active lease expires, the scheduler reconciliation transaction locks both
-the task execution and its lease row (skipping rows a renewal or claim is
-locking), marks the stale attempt `TIMED_OUT`, moves the task back to `QUEUED`,
-and creates a fresh dispatch outbox row in the same transaction so a replacement
-worker can claim the next attempt. Delivery remains at-least-once and external
-handler side effects are not exactly-once.
+the task execution and its lease row with `SKIP LOCKED` (so a concurrent
+renewal is never overwritten), marks the stale attempt `TIMED_OUT`, records
+structured timeout metadata, and either moves the task to `RETRY_WAIT` with a
+PostgreSQL-time `nextRetryAt` when attempts remain or fails the task
+terminally when attempts are exhausted. Delivery remains at-least-once and
+external handler side effects are not exactly-once.
 
-Automatic task retry and automatic terminal failure of an orphaned task are not
-implemented. If a worker process exits or loses persistence after claiming a
-task, the lease eventually expires and scheduler recovery requeues the next
-attempt. To terminate the exact abandoned attempt manually instead of letting
-the lease expire, reconcile it without re-running its handler:
+Automatic handler retries and automatic recovery of abandoned attempts are
+implemented through the retry policy described below. To terminate the exact
+abandoned attempt manually instead of letting the lease expire and retry,
+reconcile it without re-running its handler:
 
 ```bash
 npm run worker:reconcile-attempt -- <taskExecutionId> <attemptNumber> "reason"
@@ -227,6 +240,81 @@ This atomically marks the matching running task `FAILED` and its attempt
 `TIMED_OUT` with an `OrphanedTaskAttemptError`; the scheduler then fails the
 workflow execution on its next cycle. It refuses to act if the task or attempt
 no longer matches, so late terminal writes cannot overwrite a completed task.
+
+## Reliability and recovery (Phase 7)
+
+Retry policy is configured per task definition and snapshotted onto each task
+execution at dispatch: `maxAttempts` (1-100), `retryInitialDelaySeconds`,
+`retryMaxDelaySeconds`, `retryBackoffMultiplier` (1-10), and `retryJitterRatio`
+(0-1, default 0.2). The first retry waits for the initial delay; each later
+retry multiplies the previous delay by the backoff multiplier until
+`retryMaxDelaySeconds` is reached. Jitter reduces the capped delay by up to the
+configured ratio, so actual delays stay bounded and spread out. PostgreSQL
+database time decides when `nextRetryAt` is due; schedulers never dispatch a
+retry early.
+
+Handlers can signal failure intent by throwing `TaskHandlerError` (retryable by
+default), `RetryableTaskError`, `NonRetryableTaskError`, or
+`TaskConfigurationError`. Unknown handler errors are treated as retryable;
+configuration and non-JSON result serialization errors are terminal. A failed
+attempt is preserved as `FAILED`; a retryable failure with attempts remaining
+moves the task to `RETRY_WAIT` with a structured, sanitized error object
+(name, message, category, retryability, optional code, attempt, maxAttempts,
+and `retryExhausted` when terminal). Exhausted retries become terminal `FAILED`
+and are never automatically dispatched again. Handler failures are persisted as
+task outcomes; PostgreSQL persistence, transaction, and heartbeat failures are
+surfaced to BullMQ instead of being recorded as handler failures.
+
+Workers receive a `TaskHandlerContext` as the second `handle` argument with
+`taskExecutionId`, `workflowExecutionId`, `taskKey`, `attemptId`,
+`attemptNumber`, and a stable logical `idempotencyKey`
+(`task-execution:<taskExecutionId>`). That key is stable across retries of the
+same logical task execution and is intended for downstream idempotency use.
+PostgreSQL fencing prevents stale workers from mutating database state, and
+outbox publisher retries keep a stable `jobId` (`Outbox.id`) so duplicate
+publication is deduplicated by BullMQ. These are not exactly-once guarantees:
+at-least-once queue delivery, crash recovery, and handler retries can replay
+work, so external side effects still require idempotency or fencing at the
+downstream system.
+
+Redis is transport only. If Redis is unavailable, dispatch outbox rows stay
+`PENDING`; failed or timed-out queue publication (bounded per attempt by
+`OUTBOX_PUBLISH_TIMEOUT_MS`, default 5000ms) is recorded as `FAILED` with
+sanitized, bounded `lastError` and a retry time, while committed task dispatch
+state remains recoverable from PostgreSQL. When connectivity returns, the
+publisher reclaims due `FAILED` or stale `PROCESSING` rows, republishes with
+the same `jobId`, and acknowledges only its own claim. PostgreSQL outage during worker or
+scheduler work rolls back the transaction; a completion is acknowledged to
+BullMQ only after PostgreSQL commits. If a heartbeat cannot persist, ownership
+is not extended, the worker treats the job as an infrastructure failure, and
+an expired lease can be recovered after connectivity returns. Stale workers
+still holding old lease tokens/fencing generations cannot complete or fail the
+new attempt.
+
+Workflow status stays `RUNNING` while tasks are `RETRY_WAIT`, `READY`,
+`QUEUED`, `RUNNING`, or `BLOCKED`. A permanent task failure (non-retryable
+error or exhausted retries) fails the workflow on the next reconciliation.
+Dependents of a failed prerequisite remain `BLOCKED` and are never dispatched;
+already completed independent tasks keep their results. Concurrent
+reconciliations are serialized by the workflow row lock and conditional
+workflow updates, so an older observation cannot overwrite a newer terminal
+state.
+
+Structured logs use bounded, safe identifiers and sanitized error text (control
+characters removed, credentials redacted, length capped) without raw
+configuration payloads or stack traces. Events include `task.retry.scheduled`,
+`task.retry.eligible`, `task.retry.dispatched`, `task.retry.exhausted`,
+`task.failure.non_retryable`, `task.attempt.timed_out`,
+`task.ownership.lost`, `outbox.publish.failed`, `outbox.publish.recovered`,
+`outbox.claim.lost`, `outbox.connectivity.failure`,
+`scheduler.database.failure`, and `worker.database.failure`.
+
+Known limits: BullMQ delivery is at-least-once; PostgreSQL and Redis remain
+single points of availability during an outage (work resumes after recovery,
+but dispatch is paused while either is down); there is no cross-system
+distributed transaction for external side effects; retry policy changes only
+apply to future executions or new snapshots, not already-running tasks; and
+jitter is best-effort randomized rather than a strict per-task schedule.
 
 ## Manual API checks
 
@@ -346,7 +434,11 @@ by dependencies or task executions.
 
 `handlerKey` identifies the handler the worker resolves at claim time; jobs
 whose key is unregistered remain queued and are retried without creating a
-failed attempt. Dependency graph validation runs when a version is published.
+failed attempt. Task definitions also store the retry policy (`maxAttempts`,
+`retryInitialDelaySeconds`, `retryMaxDelaySeconds`, `retryBackoffMultiplier`,
+and `retryJitterRatio`); published versions snapshot those values onto each
+`TaskExecution` so later draft edits cannot change a running execution's
+policy. Dependency graph validation runs when a version is published.
 
 OWNER and ADMIN can also create, update, and delete task dependencies in a
 DRAFT version. Both referenced tasks must belong to that version; duplicate

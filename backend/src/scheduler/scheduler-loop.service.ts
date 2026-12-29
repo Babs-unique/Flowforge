@@ -1,6 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import {
+  toSafeErrorMessage,
+  toSafeErrorName,
+} from '../common/sanitization.js';
 import { WorkflowExecutionStatus } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SchedulerService } from './scheduler.service.js';
@@ -58,7 +62,7 @@ export class SchedulerLoopService {
       await this.initializePendingExecutions();
       await this.dispatchRunningExecutions();
     } catch (error) {
-      this.logger.error('Scheduler cycle failed', error);
+      this.logSchedulerFailure('scheduler_cycle', error);
     }
   }
 
@@ -92,10 +96,7 @@ export class SchedulerLoopService {
       try {
         await this.scheduler.initializeExecution(execution.id);
       } catch (error) {
-        this.logger.error(
-          `Failed to initialize workflow execution ${execution.id}`,
-          error,
-        );
+        this.logSchedulerFailure('initialize_execution', error, execution.id);
       }
     }
   }
@@ -128,11 +129,24 @@ export class SchedulerLoopService {
       try {
         await this.scheduler.reconcileExecution(execution.id);
       } catch (error) {
-        this.logger.error(
-          `Failed to dispatch tasks for workflow execution ${execution.id}`,
-          error,
-        );
+        this.logSchedulerFailure('reconcile_execution', error, execution.id);
       }
     }
+  }
+
+  private logSchedulerFailure(
+    operation: string,
+    error: unknown,
+    workflowExecutionId?: string,
+  ): void {
+    this.logger.error(
+      JSON.stringify({
+        event: 'scheduler.database.failure',
+        operation,
+        ...(workflowExecutionId ? { workflowExecutionId } : {}),
+        errorName: toSafeErrorName(error),
+        error: toSafeErrorMessage(error, 'Scheduler operation failed'),
+      }),
+    );
   }
 }

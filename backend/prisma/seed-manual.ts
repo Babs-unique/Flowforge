@@ -631,6 +631,7 @@ async function ensureTasks(version, specs, dependencies = []) {
           retryInitialDelaySeconds: spec.retryInitialDelaySeconds ?? 5,
           retryMaxDelaySeconds: spec.retryMaxDelaySeconds ?? 300,
           retryBackoffMultiplier: spec.retryBackoffMultiplier ?? 2,
+          retryJitterRatio: spec.retryJitterRatio ?? 0.2,
         },
       }),
     );

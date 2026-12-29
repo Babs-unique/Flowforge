@@ -342,6 +342,7 @@ describe('WorkflowsService', () => {
           retryInitialDelaySeconds: 4,
           retryMaxDelaySeconds: 90,
           retryBackoffMultiplier: 1.5,
+          retryJitterRatio: 0.25,
         },
         {
           id: 'old-task-b',
@@ -355,6 +356,7 @@ describe('WorkflowsService', () => {
           retryInitialDelaySeconds: 5,
           retryMaxDelaySeconds: 300,
           retryBackoffMultiplier: 2,
+          retryJitterRatio: 0.2,
         },
       ],
     });
@@ -413,6 +415,7 @@ describe('WorkflowsService', () => {
           retryInitialDelaySeconds: 4,
           retryMaxDelaySeconds: 90,
           retryBackoffMultiplier: 1.5,
+          retryJitterRatio: 0.25,
         }),
       }),
     );
@@ -499,6 +502,7 @@ describe('WorkflowsService', () => {
         retryInitialDelaySeconds: 5,
         retryMaxDelaySeconds: 300,
         retryBackoffMultiplier: 2,
+        retryJitterRatio: 0.2,
       },
       {
         id: 'task-b',
@@ -512,6 +516,7 @@ describe('WorkflowsService', () => {
         retryInitialDelaySeconds: 10,
         retryMaxDelaySeconds: 120,
         retryBackoffMultiplier: 1.5,
+        retryJitterRatio: 0.1,
       },
     ];
     const dependencies = [
@@ -710,6 +715,8 @@ describe('WorkflowsService', () => {
         { retryInitialDelaySeconds: 20, retryMaxDelaySeconds: 10 },
       ],
       ['invalid backoff multiplier', { retryBackoffMultiplier: 10.01 }],
+      ['invalid jitter ratio', { retryJitterRatio: 1.01 }],
+      ['overly precise jitter ratio', { retryJitterRatio: 0.12345 }],
     ])('rejects stored task data with a %s', async (_label, invalidFields) => {
       const { transaction, graph, service } = setupPublish();
       transaction.taskDefinition.findMany.mockResolvedValue([

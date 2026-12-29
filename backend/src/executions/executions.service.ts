@@ -63,7 +63,14 @@ export class ExecutionsService {
         select: {
           id: true,
           taskDefinitions: {
-            select: { id: true, maxAttempts: true },
+            select: {
+              id: true,
+              maxAttempts: true,
+              retryInitialDelaySeconds: true,
+              retryMaxDelaySeconds: true,
+              retryBackoffMultiplier: true,
+              retryJitterRatio: true,
+            },
           },
         },
       });
@@ -98,6 +105,10 @@ export class ExecutionsService {
             taskDefinitionId: task.id,
             status: TaskExecutionStatus.BLOCKED,
             maxAttempts: task.maxAttempts,
+            retryInitialDelaySeconds: task.retryInitialDelaySeconds,
+            retryMaxDelaySeconds: task.retryMaxDelaySeconds,
+            retryBackoffMultiplier: task.retryBackoffMultiplier,
+            retryJitterRatio: task.retryJitterRatio,
           })),
         });
       }
@@ -175,6 +186,10 @@ export class ExecutionsService {
             error: true,
             attemptCount: true,
             maxAttempts: true,
+            retryInitialDelaySeconds: true,
+            retryMaxDelaySeconds: true,
+            retryBackoffMultiplier: true,
+            retryJitterRatio: true,
             nextRetryAt: true,
             createdAt: true,
             updatedAt: true,

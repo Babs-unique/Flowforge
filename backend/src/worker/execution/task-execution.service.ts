@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   Prisma,
@@ -10,9 +10,20 @@ import {
 } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import {
+  calculateRetryDelayMs,
+  hasRetryAttemptRemaining,
+} from '../../tasks/retry-policy.js';
+import {
   TaskLifecycleWriteConflictError,
   TaskHeartbeatError,
   TaskResultSerializationError,
+  classifyTaskError,
+  leaseExpiredFailure,
+  sanitizeFailureText,
+  toPersistedTaskFailure,
+  toPrismaJsonObject,
+  toSafeErrorMessage,
+  type PersistedTaskFailure,
 } from './task-execution.errors.js';
 
 export const DEFAULT_TASK_LEASE_DURATION_MS = 30_000;
@@ -45,6 +56,8 @@ export type TaskClaimResult =
         fencingToken: bigint;
       };
       lease: TaskLeaseReference;
+      workflowExecutionId: string;
+      taskKey: string;
       handlerKey: string;
       configuration: Prisma.JsonValue;
     }
@@ -71,9 +84,12 @@ class TaskClaimConflict extends Error {
 
 interface ClaimableTaskRow {
   id: string;
+  workflowExecutionId: string;
   status: TaskExecutionStatus;
   attemptCount: number;
+  maxAttempts: number;
   workflowStatus: WorkflowExecutionStatus;
+  taskKey: string;
   handlerKey: string;
   configuration: Prisma.JsonValue;
   leaseWorkerId: string | null;
@@ -81,6 +97,18 @@ interface ClaimableTaskRow {
   fencingToken: bigint | null;
   leaseExpired: boolean;
   now: Date;
+}
+
+interface FailurePersistenceOutcome {
+  persisted: boolean;
+  retryScheduled: boolean;
+  retryExhausted: boolean;
+  workflowExecutionId?: string;
+  attemptNumber: number;
+  maxAttempts: number;
+  nextRetryAt: Date | null;
+  delayMs: number;
+  failure?: PersistedTaskFailure;
 }
 
 interface RawLeaseRow {
@@ -99,6 +127,7 @@ interface RenewedLeaseRow {
 
 @Injectable()
 export class TaskExecutionService {
+  private readonly logger = new Logger(TaskExecutionService.name);
   private readonly leaseDurationMs: number;
 
   constructor(
@@ -125,9 +154,12 @@ export class TaskExecutionService {
         const rows = await transaction.$queryRaw<ClaimableTaskRow[]>`
           SELECT
             te."id" AS "id",
+            te."workflowExecutionId" AS "workflowExecutionId",
             te."status"::text AS "status",
             te."attemptCount" AS "attemptCount",
+            te."maxAttempts" AS "maxAttempts",
             we."status"::text AS "workflowStatus",
+            td."taskKey" AS "taskKey",
             td."handlerKey" AS "handlerKey",
             td."configuration" AS "configuration",
             lease."workerId" AS "leaseWorkerId",
@@ -159,14 +191,14 @@ export class TaskExecutionService {
 
         const hasLease = taskExecution.leaseToken !== null;
         const leaseExpired = taskExecution.leaseExpired === true;
-        const isQueued = taskExecution.status === TaskExecutionStatus.QUEUED;
-        const isExpiredRun =
-          taskExecution.status === TaskExecutionStatus.RUNNING &&
-          hasLease &&
-          leaseExpired;
+        // Only QUEUED tasks are claimable. An expired RUNNING lease is
+        // recovered by the scheduler so retry policy, backoff, and attempt
+        // limits are applied consistently instead of a duplicate queue
+        // delivery jumping straight into another attempt.
         if (
-          (!isQueued && !isExpiredRun) ||
-          (isQueued && hasLease && !leaseExpired)
+          taskExecution.status !== TaskExecutionStatus.QUEUED ||
+          (hasLease && !leaseExpired) ||
+          taskExecution.attemptCount >= taskExecution.maxAttempts
         ) {
           return { claimed: false, reason: 'task-not-claimable' };
         }
@@ -200,6 +232,10 @@ export class TaskExecutionService {
           data: {
             status: TaskExecutionStatus.RUNNING,
             startedAt,
+            completedAt: null,
+            nextRetryAt: null,
+            error: Prisma.DbNull,
+            result: Prisma.DbNull,
             attemptCount: { increment: 1 },
           },
         });
@@ -231,7 +267,9 @@ export class TaskExecutionService {
             data: {
               status: TaskAttemptStatus.TIMED_OUT,
               completedAt: startedAt,
-              error: leaseExpiredError(taskExecution.leaseWorkerId),
+              error: toPrismaJsonObject(
+                leaseExpiredFailure(taskExecution.leaseWorkerId),
+              ),
             },
           });
         }
@@ -261,6 +299,8 @@ export class TaskExecutionService {
             fencingToken: lease.fencingToken,
           },
           lease,
+          workflowExecutionId: taskExecution.workflowExecutionId,
+          taskKey: taskExecution.taskKey,
           handlerKey: taskExecution.handlerKey,
           configuration: taskExecution.configuration,
         };
@@ -347,7 +387,10 @@ export class TaskExecutionService {
     attempt: TaskAttemptReference,
     workerId: string,
   ): Promise<boolean> {
-    if (!hasLeaseOwnership(attempt)) return false;
+    if (!hasLeaseOwnership(attempt)) {
+      this.logOwnershipLost(taskExecutionId, attempt, workerId, 'missing-fencing-credentials');
+      return false;
+    }
 
     // Renewal and both heartbeat timestamps commit in one transaction. Lock
     // the worker before the lease/attempt rows so renewal uses the same lock
@@ -355,7 +398,7 @@ export class TaskExecutionService {
     // requires the exact owner, lease token, fencing token, and an unexpired
     // lease; an expired or superseded owner cannot resurrect it.
     try {
-      return await this.prisma.$transaction(async (transaction) => {
+      const renewed = await this.prisma.$transaction(async (transaction) => {
         const workers = await transaction.$queryRaw<Array<{ workerId: string }>>`
           SELECT "workerId"
           FROM "Worker"
@@ -427,11 +470,28 @@ export class TaskExecutionService {
         }
         return true;
       });
+      if (!renewed) {
+        this.logOwnershipLost(
+          taskExecutionId,
+          attempt,
+          workerId,
+          'lease-not-renewable',
+        );
+      }
+      return renewed;
     } catch (error) {
       if (
         error instanceof TaskHeartbeatError ||
         error instanceof TaskLifecycleWriteConflictError
       ) {
+        this.logOwnershipLost(
+          taskExecutionId,
+          attempt,
+          workerId,
+          error instanceof TaskHeartbeatError
+            ? 'worker-record-missing'
+            : 'attempt-no-longer-current',
+        );
         return false;
       }
       throw error;
@@ -453,13 +513,22 @@ export class TaskExecutionService {
     workerId: string,
   ): Promise<boolean> {
     const persistedResult = serializeTaskResult(result);
-    if (!hasLeaseOwnership(attempt)) return false;
+    if (!hasLeaseOwnership(attempt)) {
+      this.logOwnershipLost(
+        taskExecutionId,
+        attempt,
+        workerId,
+        'missing-fencing-credentials',
+        'complete',
+      );
+      return false;
+    }
 
     // Update the execution and its exact attempt atomically. The current
     // fencing generation, lease token, worker identity, and unexpired lease
     // must all match, so a stale owner cannot finalize a newer generation.
     try {
-      return await this.prisma.$transaction(async (transaction) => {
+      const completed = await this.prisma.$transaction(async (transaction) => {
         const completedAt = await databaseTimestamp(transaction);
         const taskUpdate = await transaction.taskExecution.updateMany({
           where: {
@@ -478,6 +547,8 @@ export class TaskExecutionService {
           data: {
             status: TaskExecutionStatus.COMPLETED,
             result: persistedResult,
+            error: Prisma.DbNull,
+            nextRetryAt: null,
             completedAt,
           },
         });
@@ -494,6 +565,7 @@ export class TaskExecutionService {
           data: {
             status: TaskAttemptStatus.COMPLETED,
             result: persistedResult,
+            error: Prisma.DbNull,
             completedAt,
           },
         });
@@ -503,8 +575,27 @@ export class TaskExecutionService {
 
         return true;
       });
+      if (!completed) {
+        this.logOwnershipLost(
+          taskExecutionId,
+          attempt,
+          workerId,
+          'lease-or-state-no-longer-current',
+          'complete',
+        );
+      }
+      return completed;
     } catch (error) {
-      if (error instanceof TaskLifecycleWriteConflictError) return false;
+      if (error instanceof TaskLifecycleWriteConflictError) {
+        this.logOwnershipLost(
+          taskExecutionId,
+          attempt,
+          workerId,
+          'attempt-no-longer-running',
+          'complete',
+        );
+        return false;
+      }
       throw error;
     }
   }
@@ -518,13 +609,16 @@ export class TaskExecutionService {
       throw new RangeError('attemptNumber must be a positive integer');
     }
     const completedAt = new Date();
-    const persistedError: Prisma.InputJsonObject = {
+    const persistedError = toPrismaJsonObject({
       name: 'OrphanedTaskAttemptError',
-      message: sanitizeText(
+      message: sanitizeFailureText(
         `Orphaned attempt ${attemptNumber} reconciled: ${reason}`,
         'Orphaned task attempt reconciled',
       ),
-    };
+      category: 'timeout',
+      retryable: false,
+      code: 'ORPHANED_TASK_ATTEMPT',
+    });
 
     // Retire only the exact running attempt observed by the operator. The
     // handler is never re-run because its side effects are unknown.
@@ -574,15 +668,74 @@ export class TaskExecutionService {
     error: unknown,
     workerId: string,
   ): Promise<boolean> {
-    const persistedError = sanitizeTaskError(error);
-    if (!hasLeaseOwnership(attempt)) return false;
+    const classification = classifyTaskError(error);
+    if (!hasLeaseOwnership(attempt)) {
+      this.logOwnershipLost(
+        taskExecutionId,
+        attempt,
+        workerId,
+        'missing-fencing-credentials',
+        'fail',
+      );
+      return false;
+    }
 
+    let outcome: FailurePersistenceOutcome;
     // Failure uses the same guarded two-row transaction as completion,
     // including lease generation, expiry, and worker ownership, so a late or
-    // superseded handler error cannot overwrite a newer owner's state.
+    // superseded handler error cannot overwrite a newer owner's state. The
+    // retry decision is made from the execution's immutable policy snapshot,
+    // and retry eligibility is stored in PostgreSQL using database time.
     try {
-      return await this.prisma.$transaction(async (transaction) => {
-        const completedAt = await databaseTimestamp(transaction);
+      outcome = await this.prisma.$transaction(async (transaction) => {
+        const failedAt = await databaseTimestamp(transaction);
+        const task = await transaction.taskExecution.findUnique({
+          where: { id: taskExecutionId },
+          select: {
+            workflowExecutionId: true,
+            maxAttempts: true,
+            retryInitialDelaySeconds: true,
+            retryMaxDelaySeconds: true,
+            retryBackoffMultiplier: true,
+            retryJitterRatio: true,
+            workflowExecution: { select: { status: true } },
+          },
+        });
+        if (!task) {
+          return {
+            persisted: false,
+            retryScheduled: false,
+            retryExhausted: false,
+            attemptNumber: attempt.attemptNumber,
+            maxAttempts: 0,
+            nextRetryAt: null,
+            delayMs: 0,
+          };
+        }
+
+        const attemptsExhausted = !hasRetryAttemptRemaining(
+          task,
+          attempt.attemptNumber,
+        );
+        const retryScheduled =
+          classification.retryable &&
+          task.workflowExecution.status === WorkflowExecutionStatus.RUNNING &&
+          !attemptsExhausted;
+        const delayMs = retryScheduled
+          ? calculateRetryDelayMs(task, attempt.attemptNumber)
+          : 0;
+        const nextRetryAt = retryScheduled
+          ? new Date(failedAt.getTime() + delayMs)
+          : null;
+        const retryExhausted =
+          classification.retryable && attemptsExhausted;
+        const persistedFailure = toPersistedTaskFailure(classification, {
+          attempt: attempt.attemptNumber,
+          maxAttempts: task.maxAttempts,
+          ...(retryExhausted ? { retryExhausted: true } : {}),
+        });
+        const persistedError = toPrismaJsonObject(persistedFailure);
+
         const taskUpdate = await transaction.taskExecution.updateMany({
           where: {
             id: taskExecutionId,
@@ -593,17 +746,51 @@ export class TaskExecutionService {
                 workerId,
                 leaseToken: attempt.leaseToken,
                 fencingToken: attempt.fencingToken,
-                expiresAt: { gt: completedAt },
+                expiresAt: { gt: failedAt },
               },
             },
           },
           data: {
-            status: TaskExecutionStatus.FAILED,
+            status: retryScheduled
+              ? TaskExecutionStatus.RETRY_WAIT
+              : TaskExecutionStatus.FAILED,
             error: persistedError,
-            completedAt,
+            nextRetryAt,
+            completedAt: retryScheduled ? null : failedAt,
           },
         });
-        if (taskUpdate.count !== 1) return false;
+        if (taskUpdate.count !== 1) {
+          return {
+            persisted: false,
+            retryScheduled: false,
+            retryExhausted: false,
+            workflowExecutionId: task.workflowExecutionId,
+            attemptNumber: attempt.attemptNumber,
+            maxAttempts: task.maxAttempts,
+            nextRetryAt: null,
+            delayMs,
+          };
+        }
+
+        if (retryScheduled) {
+          // Retire the current ownership so the later retry claim atomically
+          // takes over the retained lease and advances the fencing token.
+          // Lock order is task -> lease -> attempt, matching claim, recovery,
+          // and heartbeat transactions.
+          const leaseUpdate = await transaction.executionLease.updateMany({
+            where: {
+              taskExecutionId,
+              workerId,
+              leaseToken: attempt.leaseToken,
+              fencingToken: attempt.fencingToken,
+              expiresAt: { gt: failedAt },
+            },
+            data: { expiresAt: failedAt },
+          });
+          if (leaseUpdate.count !== 1) {
+            throw new TaskLifecycleWriteConflictError();
+          }
+        }
 
         const attemptUpdate = await transaction.taskAttempt.updateMany({
           where: {
@@ -616,19 +803,117 @@ export class TaskExecutionService {
           data: {
             status: TaskAttemptStatus.FAILED,
             error: persistedError,
-            completedAt,
+            completedAt: failedAt,
           },
         });
         if (attemptUpdate.count !== 1) {
           throw new TaskLifecycleWriteConflictError();
         }
 
-        return true;
+        return {
+          persisted: true,
+          retryScheduled,
+          retryExhausted,
+          workflowExecutionId: task.workflowExecutionId,
+          attemptNumber: attempt.attemptNumber,
+          maxAttempts: task.maxAttempts,
+          nextRetryAt,
+          delayMs,
+          failure: persistedFailure,
+        };
       });
     } catch (caught) {
-      if (caught instanceof TaskLifecycleWriteConflictError) return false;
+      if (caught instanceof TaskLifecycleWriteConflictError) {
+        this.logOwnershipLost(
+          taskExecutionId,
+          attempt,
+          workerId,
+          'attempt-no-longer-running',
+          'fail',
+        );
+        return false;
+      }
       throw caught;
     }
+
+    if (!outcome.persisted) {
+      this.logOwnershipLost(
+        taskExecutionId,
+        attempt,
+        workerId,
+        'lease-or-state-no-longer-current',
+        'fail',
+      );
+      return false;
+    }
+    if (outcome.retryScheduled) {
+      this.logger.warn(
+        JSON.stringify({
+          event: 'task.retry.scheduled',
+          source: 'worker_failure',
+          workflowExecutionId: outcome.workflowExecutionId,
+          taskExecutionId,
+          attemptId: attempt.id,
+          attemptNumber: outcome.attemptNumber,
+          maxAttempts: outcome.maxAttempts,
+          workerId,
+          delayMs: outcome.delayMs,
+          nextRetryAt: outcome.nextRetryAt?.toISOString(),
+          failureCategory: outcome.failure?.category,
+          failureCode: outcome.failure?.code,
+        }),
+      );
+    } else if (outcome.retryExhausted) {
+      this.logger.warn(
+        JSON.stringify({
+          event: 'task.retry.exhausted',
+          source: 'worker_failure',
+          workflowExecutionId: outcome.workflowExecutionId,
+          taskExecutionId,
+          attemptId: attempt.id,
+          attemptNumber: outcome.attemptNumber,
+          maxAttempts: outcome.maxAttempts,
+          workerId,
+          failureCategory: outcome.failure?.category,
+          failureCode: outcome.failure?.code,
+        }),
+      );
+    } else if (outcome.failure && !outcome.failure.retryable) {
+      this.logger.warn(
+        JSON.stringify({
+          event: 'task.failure.non_retryable',
+          workflowExecutionId: outcome.workflowExecutionId,
+          taskExecutionId,
+          attemptId: attempt.id,
+          attemptNumber: outcome.attemptNumber,
+          maxAttempts: outcome.maxAttempts,
+          workerId,
+          failureCategory: outcome.failure.category,
+          failureCode: outcome.failure.code,
+        }),
+      );
+    }
+    return true;
+  }
+
+  private logOwnershipLost(
+    taskExecutionId: string,
+    attempt: TaskAttemptReference,
+    workerId: string,
+    reason: string,
+    action = 'heartbeat',
+  ): void {
+    this.logger.warn(
+      JSON.stringify({
+        event: 'task.ownership.lost',
+        action,
+        taskExecutionId,
+        attemptId: attempt.id,
+        attemptNumber: attempt.attemptNumber,
+        workerId,
+        reason,
+      }),
+    );
   }
 }
 
@@ -647,18 +932,6 @@ async function databaseTimestamp(
     SELECT statement_timestamp() AS "now"
   `;
   return rows[0]?.now ?? new Date();
-}
-
-function leaseExpiredError(
-  workerId: string | null,
-): Prisma.InputJsonObject {
-  return {
-    name: 'TaskLeaseExpiredError',
-    message: sanitizeText(
-      `Task lease expired for worker ${workerId ?? 'unknown'}`,
-      'Task lease expired',
-    ),
-  };
 }
 
 function serializeTaskResult(result: unknown): Prisma.InputJsonValue {
@@ -686,34 +959,6 @@ function serializeTaskResult(result: unknown): Prisma.InputJsonValue {
   }
 }
 
-function sanitizeTaskError(error: unknown): Prisma.InputJsonObject {
-  const name = error instanceof Error ? error.name : 'TaskHandlerError';
-  const message =
-    error instanceof Error
-      ? error.message
-      : typeof error === 'string'
-        ? error
-        : 'Task handler threw a non-Error value';
-
-  return {
-    name: sanitizeText(name, 'TaskHandlerError'),
-    message: sanitizeText(message, 'Task handler failed'),
-  };
-}
-
-function sanitizeText(value: string, fallback: string): string {
-  const sanitized = Array.from(value, (character) => {
-    const code = character.codePointAt(0) ?? 0;
-    return code < 32 || code === 127 ? ' ' : character;
-  })
-    .join('')
-    .trim()
-    .slice(0, 1000);
-  return sanitized || fallback;
-}
-
 function safeErrorMessage(error: unknown): string {
-  return error instanceof Error
-    ? sanitizeText(error.message, 'serialization failed')
-    : 'serialization failed';
+  return toSafeErrorMessage(error, 'serialization failed');
 }

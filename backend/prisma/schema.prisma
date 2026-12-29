@@ -161,6 +161,7 @@ model TaskDefinition {
   retryInitialDelaySeconds Int              @default(5)
   retryMaxDelaySeconds     Int              @default(300)
   retryBackoffMultiplier   Float            @default(2.0)
+  retryJitterRatio         Float            @default(0.2)
   createdAt                DateTime         @default(now()) @db.Timestamptz(6)
   updatedAt                DateTime         @updatedAt @db.Timestamptz(6)
   workflowVersion          WorkflowVersion  @relation(fields: [workflowVersionId], references: [id], onDelete: Restrict)
@@ -210,26 +211,30 @@ model WorkflowExecution {
 }
 
 model TaskExecution {
-  id                  String              @id @default(uuid()) @db.Uuid
-  workflowExecutionId String              @db.Uuid
-  workflowVersionId   String              @db.Uuid
-  taskDefinitionId    String              @db.Uuid
-  status              TaskExecutionStatus @default(BLOCKED)
-  input               Json?               @db.JsonB
-  result              Json?               @db.JsonB
-  error               Json?               @db.JsonB
-  attemptCount        Int                 @default(0)
-  maxAttempts         Int                 @default(3)
-  nextRetryAt         DateTime?           @db.Timestamptz(6)
-  createdAt           DateTime            @default(now()) @db.Timestamptz(6)
-  updatedAt           DateTime            @updatedAt @db.Timestamptz(6)
-  startedAt           DateTime?           @db.Timestamptz(6)
-  completedAt         DateTime?           @db.Timestamptz(6)
-  workflowExecution   WorkflowExecution   @relation(fields: [workflowExecutionId, workflowVersionId], references: [id, workflowVersionId], onDelete: Restrict)
-  taskDefinition      TaskDefinition      @relation(fields: [taskDefinitionId, workflowVersionId], references: [id, workflowVersionId], onDelete: Restrict)
-  attempts            TaskAttempt[]
-  lease               ExecutionLease?
-  events              WorkflowEvent[]
+  id                       String              @id @default(uuid()) @db.Uuid
+  workflowExecutionId      String              @db.Uuid
+  workflowVersionId        String              @db.Uuid
+  taskDefinitionId         String              @db.Uuid
+  status                   TaskExecutionStatus @default(BLOCKED)
+  input                    Json?               @db.JsonB
+  result                   Json?               @db.JsonB
+  error                    Json?               @db.JsonB
+  attemptCount             Int                 @default(0)
+  maxAttempts              Int                 @default(3)
+  retryInitialDelaySeconds Int                 @default(5)
+  retryMaxDelaySeconds     Int                 @default(300)
+  retryBackoffMultiplier   Float               @default(2.0)
+  retryJitterRatio         Float               @default(0.2)
+  nextRetryAt              DateTime?           @db.Timestamptz(6)
+  createdAt                DateTime            @default(now()) @db.Timestamptz(6)
+  updatedAt                DateTime            @updatedAt @db.Timestamptz(6)
+  startedAt                DateTime?           @db.Timestamptz(6)
+  completedAt              DateTime?           @db.Timestamptz(6)
+  workflowExecution        WorkflowExecution   @relation(fields: [workflowExecutionId, workflowVersionId], references: [id, workflowVersionId], onDelete: Restrict)
+  taskDefinition           TaskDefinition      @relation(fields: [taskDefinitionId, workflowVersionId], references: [id, workflowVersionId], onDelete: Restrict)
+  attempts                 TaskAttempt[]
+  lease                    ExecutionLease?
+  events                   WorkflowEvent[]
 
   @@unique([workflowExecutionId, taskDefinitionId])
   @@unique([id, workflowExecutionId])

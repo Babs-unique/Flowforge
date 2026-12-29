@@ -12,6 +12,7 @@ import { DependencyService } from '../src/dependency/dependency.service.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
 import { OutboxPublisherService } from '../src/scheduler/outbox-publisher.service.js';
 import { SchedulerService } from '../src/scheduler/scheduler.service.js';
+import { NonRetryableTaskError } from '../src/worker/execution/task-execution.errors.js';
 import { TaskExecutionService } from '../src/worker/execution/task-execution.service.js';
 
 interface Fixture {
@@ -548,6 +549,44 @@ describe('Phase 6 PostgreSQL coordination and worker ownership', () => {
     return expiredAt;
   }
 
+  async function makeRetryDue(
+    client: PrismaClient,
+    taskExecutionId: string,
+  ): Promise<void> {
+    await client.$executeRaw`
+      UPDATE "TaskExecution"
+      SET "nextRetryAt" = statement_timestamp() - INTERVAL '1 second'
+      WHERE "id" = ${taskExecutionId}::uuid
+    `;
+  }
+
+  async function requeueExpiredTask(
+    client: PrismaClient,
+    fixture: Fixture,
+    taskExecutionId: string,
+  ): Promise<void> {
+    const scheduler = createScheduler(client);
+    await expect(
+      scheduler.reconcileExecution(fixture.workflowExecutionId),
+    ).resolves.toBe(WorkflowExecutionStatus.RUNNING);
+    await expect(
+      client.taskExecution.findUniqueOrThrow({
+        where: { id: taskExecutionId },
+        select: { status: true },
+      }),
+    ).resolves.toEqual({ status: TaskExecutionStatus.RETRY_WAIT });
+    await makeRetryDue(client, taskExecutionId);
+    await expect(
+      scheduler.reconcileExecution(fixture.workflowExecutionId),
+    ).resolves.toBe(WorkflowExecutionStatus.RUNNING);
+    await expect(
+      client.taskExecution.findUniqueOrThrow({
+        where: { id: taskExecutionId },
+        select: { status: true },
+      }),
+    ).resolves.toEqual({ status: TaskExecutionStatus.QUEUED });
+  }
+
   it('renews a healthy lease and updates worker and attempt heartbeats', async () => {
     const client = trackClient(createClient());
     const fixture = await trackFixture(client);
@@ -658,7 +697,7 @@ describe('Phase 6 PostgreSQL coordination and worker ownership', () => {
     ).resolves.toEqual(before);
   }, 30_000);
 
-  it('lets two independent workers race for an expired lease and fences the old worker out', async () => {
+  it('lets two independent workers race for a requeued expired lease and fences the old worker out', async () => {
     const clientA = trackClient(createClient());
     const clientB = trackClient(createClient());
     const clientC = trackClient(createClient());
@@ -680,6 +719,7 @@ describe('Phase 6 PostgreSQL coordination and worker ownership', () => {
       fencingToken: oldClaim.lease.fencingToken,
     };
     await expireLease(clientA, taskExecutionId);
+    await requeueExpiredTask(clientA, fixture, taskExecutionId);
 
     const claims = await Promise.all([
       serviceB.claim(taskExecutionId, workerB),
@@ -727,6 +767,11 @@ describe('Phase 6 PostgreSQL coordination and worker ownership', () => {
         error: {
           name: 'TaskLeaseExpiredError',
           message: `Task lease expired for worker ${oldWorker}`,
+          category: 'timeout',
+          retryable: true,
+          code: 'TASK_LEASE_EXPIRED',
+          attempt: 1,
+          maxAttempts: 3,
         },
       },
       {
@@ -797,12 +842,14 @@ describe('Phase 6 PostgreSQL coordination and worker ownership', () => {
     const first = await service.claim(taskExecutionId, workerA);
     if (!first.claimed) throw new Error('Expected first claim');
     await expireLease(client, taskExecutionId);
+    await requeueExpiredTask(client, fixture, taskExecutionId);
     const second = await createWorkerService(client).claim(
       taskExecutionId,
       workerB,
     );
     if (!second.claimed) throw new Error('Expected second-generation claim');
     await expireLease(client, taskExecutionId);
+    await requeueExpiredTask(client, fixture, taskExecutionId);
     const third = await createWorkerService(client).claim(
       taskExecutionId,
       workerC,
@@ -945,11 +992,26 @@ describe('Phase 6 PostgreSQL coordination and worker ownership', () => {
     await expect(
       clientA.taskExecution.findUniqueOrThrow({
         where: { id: taskExecutionId },
-        select: { status: true, attemptCount: true },
+        select: {
+          status: true,
+          attemptCount: true,
+          nextRetryAt: true,
+          error: true,
+        },
       }),
     ).resolves.toEqual({
-      status: TaskExecutionStatus.QUEUED,
+      status: TaskExecutionStatus.RETRY_WAIT,
       attemptCount: 1,
+      nextRetryAt: expect.any(Date),
+      error: {
+        name: 'TaskLeaseExpiredError',
+        message: `Task lease expired for worker ${crashedWorker}`,
+        category: 'timeout',
+        retryable: true,
+        code: 'TASK_LEASE_EXPIRED',
+        attempt: 1,
+        maxAttempts: 3,
+      },
     });
     await expect(
       clientA.taskAttempt.findUniqueOrThrow({
@@ -961,7 +1023,31 @@ describe('Phase 6 PostgreSQL coordination and worker ownership', () => {
       error: {
         name: 'TaskLeaseExpiredError',
         message: `Task lease expired for worker ${crashedWorker}`,
+        category: 'timeout',
+        retryable: true,
+        code: 'TASK_LEASE_EXPIRED',
+        attempt: 1,
+        maxAttempts: 3,
       },
+    });
+    await expect(
+      clientA.outbox.count({ where: { aggregateId: taskExecutionId } }),
+    ).resolves.toBe(outboxBefore);
+
+    await makeRetryDue(clientA, taskExecutionId);
+    await Promise.all([
+      schedulerB.reconcileExecution(fixture.workflowExecutionId),
+      schedulerC.reconcileExecution(fixture.workflowExecutionId),
+    ]);
+    await expect(
+      clientA.taskExecution.findUniqueOrThrow({
+        where: { id: taskExecutionId },
+        select: { status: true, attemptCount: true, nextRetryAt: true },
+      }),
+    ).resolves.toEqual({
+      status: TaskExecutionStatus.QUEUED,
+      attemptCount: 1,
+      nextRetryAt: null,
     });
     await expect(
       clientA.outbox.count({ where: { aggregateId: taskExecutionId } }),
@@ -1107,7 +1193,7 @@ describe('Phase 6 PostgreSQL coordination and worker ownership', () => {
       failService.fail(
         taskExecutionId,
         claim.attempt,
-        new Error('terminal failure'),
+        new NonRetryableTaskError('terminal failure'),
         workerId,
       ),
     ]);
@@ -1136,7 +1222,15 @@ describe('Phase 6 PostgreSQL coordination and worker ownership', () => {
             status: TaskExecutionStatus.FAILED,
             attemptCount: 1,
             result: null,
-            error: { name: 'Error', message: 'terminal failure' },
+            error: {
+              name: 'NonRetryableTaskError',
+              message: 'terminal failure',
+              category: 'handler',
+              retryable: false,
+              code: 'TASK_HANDLER_ERROR',
+              attempt: 1,
+              maxAttempts: 3,
+            },
           },
     );
     await expect(
@@ -1155,7 +1249,15 @@ describe('Phase 6 PostgreSQL coordination and worker ownership', () => {
         : {
             status: TaskAttemptStatus.FAILED,
             result: null,
-            error: { name: 'Error', message: 'terminal failure' },
+            error: {
+              name: 'NonRetryableTaskError',
+              message: 'terminal failure',
+              category: 'handler',
+              retryable: false,
+              code: 'TASK_HANDLER_ERROR',
+              attempt: 1,
+              maxAttempts: 3,
+            },
             workerId,
           },
     );
@@ -1373,11 +1475,32 @@ describe('Phase 6 PostgreSQL coordination and worker ownership', () => {
 
     const scheduler = createScheduler(schedulerClient);
     const replacementService = createWorkerService(replacementClient);
-    const [status, replacementClaim] = await Promise.all([
+    const [status, earlyClaim] = await Promise.all([
       scheduler.reconcileExecution(fixture.workflowExecutionId),
       replacementService.claim(taskExecutionId, replacementWorker),
     ]);
     expect(status).toBe(WorkflowExecutionStatus.RUNNING);
+    expect(earlyClaim).toEqual({
+      claimed: false,
+      reason: 'task-not-claimable',
+    });
+    await expect(
+      ownerClient.taskExecution.findUniqueOrThrow({
+        where: { id: taskExecutionId },
+        select: { status: true, attemptCount: true },
+      }),
+    ).resolves.toEqual({
+      status: TaskExecutionStatus.RETRY_WAIT,
+      attemptCount: 1,
+    });
+    await makeRetryDue(ownerClient, taskExecutionId);
+    await expect(
+      scheduler.reconcileExecution(fixture.workflowExecutionId),
+    ).resolves.toBe(WorkflowExecutionStatus.RUNNING);
+    const replacementClaim = await replacementService.claim(
+      taskExecutionId,
+      replacementWorker,
+    );
     if (!replacementClaim.claimed) {
       throw new Error('Expected replacement claim to converge');
     }

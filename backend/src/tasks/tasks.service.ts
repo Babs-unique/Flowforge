@@ -71,6 +71,9 @@ export class TasksService {
             ...(dto.retryBackoffMultiplier !== undefined
               ? { retryBackoffMultiplier: dto.retryBackoffMultiplier }
               : {}),
+            ...(dto.retryJitterRatio !== undefined
+              ? { retryJitterRatio: dto.retryJitterRatio }
+              : {}),
           },
         });
       });
@@ -206,6 +209,9 @@ export class TasksService {
             : {}),
           ...(dto.retryBackoffMultiplier !== undefined
             ? { retryBackoffMultiplier: dto.retryBackoffMultiplier }
+            : {}),
+          ...(dto.retryJitterRatio !== undefined
+            ? { retryJitterRatio: dto.retryJitterRatio }
             : {}),
         };
         const result = await transaction.taskDefinition.updateMany({

@@ -83,6 +83,8 @@ describe('WorkerProcessor', () => {
         leaseToken: '11111111-1111-4111-8111-111111111111',
         fencingToken: 2n,
       },
+      workflowExecutionId: 'workflow-execution-id',
+      taskKey: 'echo-task',
       handlerKey: 'echo',
       configuration: { message: 'hello' },
     };
@@ -120,7 +122,17 @@ describe('WorkerProcessor', () => {
       'worker-test-1',
     );
     expect(heartbeatSession.stop).toHaveBeenCalled();
-    expect(handler.handle).toHaveBeenCalledWith({ message: 'hello' });
+    expect(handler.handle).toHaveBeenCalledWith(
+      { message: 'hello' },
+      {
+        taskExecutionId,
+        workflowExecutionId: 'workflow-execution-id',
+        taskKey: 'echo-task',
+        attemptId: 'attempt-id',
+        attemptNumber: 2,
+        idempotencyKey: `task-execution:${taskExecutionId}`,
+      },
+    );
     expect(taskExecutions.complete).toHaveBeenCalledWith(
       taskExecutionId,
       expect.objectContaining({

@@ -71,10 +71,38 @@ function createHarness() {
   transaction.workflowVersion.findFirst.mockResolvedValue({
     id: 'pinned-version-id',
     taskDefinitions: [
-      { id: 'root-task', maxAttempts: 3 },
-      { id: 'middle-task-a', maxAttempts: 4 },
-      { id: 'middle-task-b', maxAttempts: 2 },
-      { id: 'leaf-task', maxAttempts: 5 },
+      {
+        id: 'root-task',
+        maxAttempts: 3,
+        retryInitialDelaySeconds: 5,
+        retryMaxDelaySeconds: 300,
+        retryBackoffMultiplier: 2,
+        retryJitterRatio: 0.2,
+      },
+      {
+        id: 'middle-task-a',
+        maxAttempts: 4,
+        retryInitialDelaySeconds: 6,
+        retryMaxDelaySeconds: 300,
+        retryBackoffMultiplier: 2,
+        retryJitterRatio: 0.1,
+      },
+      {
+        id: 'middle-task-b',
+        maxAttempts: 2,
+        retryInitialDelaySeconds: 7,
+        retryMaxDelaySeconds: 300,
+        retryBackoffMultiplier: 2,
+        retryJitterRatio: 0.3,
+      },
+      {
+        id: 'leaf-task',
+        maxAttempts: 5,
+        retryInitialDelaySeconds: 8,
+        retryMaxDelaySeconds: 300,
+        retryBackoffMultiplier: 2,
+        retryJitterRatio: 0.4,
+      },
     ],
   });
   transaction.taskDependency.findMany.mockResolvedValue([
@@ -297,7 +325,14 @@ describe('SchedulerService', () => {
       select: {
         id: true,
         taskDefinitions: {
-          select: { id: true, maxAttempts: true },
+          select: {
+            id: true,
+            maxAttempts: true,
+            retryInitialDelaySeconds: true,
+            retryMaxDelaySeconds: true,
+            retryBackoffMultiplier: true,
+            retryJitterRatio: true,
+          },
         },
       },
     });
@@ -313,6 +348,10 @@ describe('SchedulerService', () => {
           taskDefinitionId: 'root-task',
           status: TaskExecutionStatus.READY,
           maxAttempts: 3,
+          retryInitialDelaySeconds: 5,
+          retryMaxDelaySeconds: 300,
+          retryBackoffMultiplier: 2,
+          retryJitterRatio: 0.2,
         },
         {
           workflowExecutionId: 'execution-id',
@@ -320,6 +359,10 @@ describe('SchedulerService', () => {
           taskDefinitionId: 'middle-task-a',
           status: TaskExecutionStatus.BLOCKED,
           maxAttempts: 4,
+          retryInitialDelaySeconds: 6,
+          retryMaxDelaySeconds: 300,
+          retryBackoffMultiplier: 2,
+          retryJitterRatio: 0.1,
         },
         {
           workflowExecutionId: 'execution-id',
@@ -327,6 +370,10 @@ describe('SchedulerService', () => {
           taskDefinitionId: 'middle-task-b',
           status: TaskExecutionStatus.BLOCKED,
           maxAttempts: 2,
+          retryInitialDelaySeconds: 7,
+          retryMaxDelaySeconds: 300,
+          retryBackoffMultiplier: 2,
+          retryJitterRatio: 0.3,
         },
         {
           workflowExecutionId: 'execution-id',
@@ -334,6 +381,10 @@ describe('SchedulerService', () => {
           taskDefinitionId: 'leaf-task',
           status: TaskExecutionStatus.BLOCKED,
           maxAttempts: 5,
+          retryInitialDelaySeconds: 8,
+          retryMaxDelaySeconds: 300,
+          retryBackoffMultiplier: 2,
+          retryJitterRatio: 0.4,
         },
       ],
       skipDuplicates: true,
@@ -779,6 +830,11 @@ describe('SchedulerService', () => {
             {
               id: 'expired-task',
               attemptCount: 2,
+              maxAttempts: 4,
+              retryInitialDelaySeconds: 5,
+              retryMaxDelaySeconds: 300,
+              retryBackoffMultiplier: 2,
+              retryJitterRatio: 0,
               leaseWorkerId: 'worker-a',
               recoveredAt: new Date('2026-01-01T00:00:00.000Z'),
             },
@@ -798,6 +854,9 @@ describe('SchedulerService', () => {
       .find((sql) => sql.includes('ORDER BY te."createdAt"'));
     expect(recoveryQuery).toContain('FOR UPDATE OF te, lease SKIP LOCKED');
     expect(recoveryQuery).toContain('statement_timestamp() AS "recoveredAt"');
+    expect(recoveryQuery).toContain(
+      'te."retryInitialDelaySeconds" AS "retryInitialDelaySeconds"',
+    );
     expect(transaction.taskAttempt.updateMany).toHaveBeenCalledWith({
       where: {
         taskExecutionId: 'expired-task',
@@ -806,10 +865,15 @@ describe('SchedulerService', () => {
       },
       data: {
         status: 'TIMED_OUT',
-        completedAt: expect.any(Date),
+        completedAt: new Date('2026-01-01T00:00:00.000Z'),
         error: {
           name: 'TaskLeaseExpiredError',
           message: 'Task lease expired for worker worker-a',
+          category: 'timeout',
+          retryable: true,
+          code: 'TASK_LEASE_EXPIRED',
+          attempt: 2,
+          maxAttempts: 4,
         },
       },
     });
@@ -819,15 +883,296 @@ describe('SchedulerService', () => {
         status: TaskExecutionStatus.RUNNING,
         attemptCount: 2,
       },
+      data: {
+        status: TaskExecutionStatus.RETRY_WAIT,
+        nextRetryAt: new Date('2026-01-01T00:00:10.000Z'),
+        completedAt: null,
+        error: {
+          name: 'TaskLeaseExpiredError',
+          message: 'Task lease expired for worker worker-a',
+          category: 'timeout',
+          retryable: true,
+          code: 'TASK_LEASE_EXPIRED',
+          attempt: 2,
+          maxAttempts: 4,
+        },
+      },
+    });
+    expect(transaction.outbox.create).not.toHaveBeenCalled();
+  });
+
+  it('promotes due retries with PostgreSQL time and dispatches them transactionally', async () => {
+    let taskStatus = TaskExecutionStatus.RETRY_WAIT;
+    const lockedExecution = {
+      id: 'execution-id',
+      organizationId: 'organization-id',
+      workflowVersionId: 'version-id',
+      status: WorkflowExecutionStatus.RUNNING,
+    };
+    const transaction = {
+      $queryRaw: vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
+        const sql = strings.join(' ');
+        if (sql.includes('FROM "WorkflowExecution"')) return [lockedExecution];
+        if (sql.includes('ORDER BY te."createdAt"')) return [];
+        if (sql.includes('WITH due AS (')) {
+          taskStatus = TaskExecutionStatus.READY;
+          return [
+            {
+              id: 'retry-task',
+              attemptCount: 1,
+              scheduledRetryAt: new Date('2026-01-01T00:00:00.000Z'),
+              promotedAt: new Date('2026-01-01T00:00:05.000Z'),
+            },
+          ];
+        }
+        return [];
+      }),
+      workflowExecution: {
+        findUnique: vi.fn().mockResolvedValue({
+          status: WorkflowExecutionStatus.RUNNING,
+        }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      taskDependency: {
+        findMany: vi.fn().mockResolvedValue([]),
+      },
+      taskExecution: {
+        findMany: vi
+          .fn()
+          .mockImplementation(
+            async ({ where }: { where?: { status?: TaskExecutionStatus } }) => {
+              if (where?.status === TaskExecutionStatus.READY) {
+                return taskStatus === TaskExecutionStatus.READY
+                  ? [{ id: 'retry-task' }]
+                  : [];
+              }
+              if (where?.status === TaskExecutionStatus.BLOCKED) return [];
+              return [{ status: taskStatus }];
+            },
+          ),
+        findUnique: vi.fn().mockImplementation(async ({ where }) =>
+          where.id === 'retry-task'
+            ? {
+                id: 'retry-task',
+                workflowExecutionId: 'execution-id',
+                workflowVersionId: 'version-id',
+                taskDefinitionId: 'task-definition-id',
+                status: taskStatus,
+                attemptCount: 1,
+                workflowExecution: {
+                  status: WorkflowExecutionStatus.RUNNING,
+                },
+              }
+            : null,
+        ),
+        updateMany: vi
+          .fn()
+          .mockImplementation(
+            async ({
+              where,
+              data,
+            }: {
+              where: { id?: string; status?: TaskExecutionStatus };
+              data: { status?: TaskExecutionStatus };
+            }) => {
+              if (
+                where.id === 'retry-task' &&
+                where.status === TaskExecutionStatus.READY &&
+                data.status
+              ) {
+                taskStatus = data.status;
+                return { count: 1 };
+              }
+              return { count: 0 };
+            },
+          ),
+      },
+      taskAttempt: {
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      outbox: {
+        create: vi.fn().mockResolvedValue({ id: 'outbox-id' }),
+      },
+    };
+    const prisma = {
+      $transaction: vi.fn(
+        async <T>(callback: (client: typeof transaction) => Promise<T>) =>
+          callback(transaction),
+      ),
+    };
+    const service = createScheduler(prisma);
+
+    await expect(service.reconcileExecution('execution-id')).resolves.toBe(
+      WorkflowExecutionStatus.RUNNING,
+    );
+
+    const promotionSql = transaction.$queryRaw.mock.calls
+      .map(([strings]) => strings.join(' '))
+      .find((sql) => sql.includes('WITH due AS ('));
+    expect(promotionSql).toContain('statement_timestamp()');
+    expect(promotionSql).toContain('"status" = \'RETRY_WAIT\'');
+    expect(promotionSql).toContain('"attemptCount" < "maxAttempts"');
+    expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'retry-task',
+        status: TaskExecutionStatus.READY,
+        workflowExecution: {
+          is: { status: WorkflowExecutionStatus.RUNNING },
+        },
+      },
       data: { status: TaskExecutionStatus.QUEUED },
     });
     expect(transaction.outbox.create).toHaveBeenCalledWith({
       data: {
         eventType: 'task.execution.dispatch',
         aggregateType: 'TaskExecution',
-        aggregateId: 'expired-task',
-        payload: { taskExecutionId: 'expired-task' },
+        aggregateId: 'retry-task',
+        payload: { taskExecutionId: 'retry-task' },
       },
     });
+  });
+
+  it('terminally fails an expired task and workflow when no retry attempts remain', async () => {
+    let taskStatus = TaskExecutionStatus.RUNNING;
+    const recoveredAt = new Date('2026-01-01T00:00:00.000Z');
+    const lockedExecution = {
+      id: 'execution-id',
+      organizationId: 'organization-id',
+      workflowVersionId: 'version-id',
+      status: WorkflowExecutionStatus.RUNNING,
+    };
+    const transaction = {
+      $queryRaw: vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
+        const sql = strings.join(' ');
+        if (sql.includes('FROM "WorkflowExecution"')) return [lockedExecution];
+        if (sql.includes('ORDER BY te."createdAt"')) {
+          return [
+            {
+              id: 'expired-task',
+              attemptCount: 2,
+              maxAttempts: 2,
+              retryInitialDelaySeconds: 5,
+              retryMaxDelaySeconds: 300,
+              retryBackoffMultiplier: 2,
+              retryJitterRatio: 0,
+              leaseWorkerId: 'worker-a',
+              recoveredAt,
+            },
+          ];
+        }
+        return [];
+      }),
+      workflowExecution: {
+        findUnique: vi.fn().mockResolvedValue({
+          status: WorkflowExecutionStatus.RUNNING,
+        }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      taskDependency: { findMany: vi.fn().mockResolvedValue([]) },
+      taskExecution: {
+        findMany: vi
+          .fn()
+          .mockImplementation(
+            async ({ where }: { where?: { status?: TaskExecutionStatus } }) => {
+              if (where?.status) return [];
+              return [{ status: taskStatus }];
+            },
+          ),
+        findUnique: vi.fn(),
+        updateMany: vi
+          .fn()
+          .mockImplementation(
+            async ({
+              where,
+              data,
+            }: {
+              where: { id?: string; status?: TaskExecutionStatus };
+              data: { status?: TaskExecutionStatus };
+            }) => {
+              if (
+                where.id === 'expired-task' &&
+                where.status === TaskExecutionStatus.RUNNING &&
+                data.status
+              ) {
+                taskStatus = data.status;
+                return { count: 1 };
+              }
+              return { count: 0 };
+            },
+          ),
+      },
+      taskAttempt: {
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      outbox: {
+        create: vi.fn().mockResolvedValue({ id: 'outbox-id' }),
+      },
+    };
+    const prisma = {
+      $transaction: vi.fn(
+        async <T>(callback: (client: typeof transaction) => Promise<T>) =>
+          callback(transaction),
+      ),
+    };
+    const service = createScheduler(prisma);
+
+    await expect(service.reconcileExecution('execution-id')).resolves.toBe(
+      WorkflowExecutionStatus.FAILED,
+    );
+
+    expect(transaction.taskAttempt.updateMany).toHaveBeenCalledWith({
+      where: {
+        taskExecutionId: 'expired-task',
+        attemptNumber: 2,
+        status: 'RUNNING',
+      },
+      data: {
+        status: 'TIMED_OUT',
+        completedAt: recoveredAt,
+        error: {
+          name: 'TaskLeaseExpiredError',
+          message: 'Task lease expired for worker worker-a',
+          category: 'timeout',
+          retryable: true,
+          code: 'TASK_LEASE_EXPIRED',
+          attempt: 2,
+          maxAttempts: 2,
+          retryExhausted: true,
+        },
+      },
+    });
+    expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'expired-task',
+        status: TaskExecutionStatus.RUNNING,
+        attemptCount: 2,
+      },
+      data: {
+        status: TaskExecutionStatus.FAILED,
+        nextRetryAt: null,
+        completedAt: recoveredAt,
+        error: {
+          name: 'TaskLeaseExpiredError',
+          message: 'Task lease expired for worker worker-a',
+          category: 'timeout',
+          retryable: true,
+          code: 'TASK_LEASE_EXPIRED',
+          attempt: 2,
+          maxAttempts: 2,
+          retryExhausted: true,
+        },
+      },
+    });
+    expect(transaction.workflowExecution.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'execution-id',
+        status: WorkflowExecutionStatus.RUNNING,
+      },
+      data: {
+        status: WorkflowExecutionStatus.FAILED,
+        completedAt: expect.any(Date),
+      },
+    });
+    expect(transaction.outbox.create).not.toHaveBeenCalled();
   });
 });

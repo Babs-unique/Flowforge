@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import {
   DependencyCondition,
   Prisma,
@@ -8,6 +8,15 @@ import {
 } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { DependencyService } from '../dependency/dependency.service.js';
+import {
+  calculateRetryDelayMs,
+  hasRetryAttemptRemaining,
+  type RetryPolicySnapshot,
+} from '../tasks/retry-policy.js';
+import {
+  leaseExpiredFailure,
+  toPrismaJsonObject,
+} from '../worker/execution/task-execution.errors.js';
 
 interface LockedWorkflowExecution {
   id: string;
@@ -16,15 +25,41 @@ interface LockedWorkflowExecution {
   status: WorkflowExecutionStatus;
 }
 
-interface ExpiredLeaseTaskRow {
+interface ExpiredLeaseTaskRow extends RetryPolicySnapshot {
   id: string;
   attemptCount: number;
-  leaseWorkerId: string;
+  leaseWorkerId: string | null;
   recoveredAt: Date;
 }
 
+interface PromotedRetryRow {
+  id: string;
+  attemptCount: number;
+  scheduledRetryAt: Date;
+  promotedAt: Date;
+}
+
+interface DispatchClaimResult {
+  queued: boolean;
+  attemptCount: number;
+  workflowExecutionId?: string;
+  outboxId?: string;
+}
+
+interface DispatchLog {
+  taskExecutionId: string;
+  workflowExecutionId: string;
+  attemptCount: number;
+  outboxId?: string;
+  retry: boolean;
+}
+
+type SchedulerLogPayload = Record<string, unknown>;
+
 @Injectable()
 export class SchedulerService {
+  private readonly logger = new Logger(SchedulerService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly dependencies: DependencyService,
@@ -34,7 +69,8 @@ export class SchedulerService {
     selected: number;
     queued: number;
   }> {
-    return this.prisma.$transaction(async (transaction) => {
+    const dispatchLogs: DispatchLog[] = [];
+    const result = await this.prisma.$transaction(async (transaction) => {
       const execution = await this.lockWorkflowExecution(
         transaction,
         workflowExecutionId,
@@ -46,13 +82,17 @@ export class SchedulerService {
       return this.dispatchReadyTasksInTransaction(
         transaction,
         workflowExecutionId,
+        dispatchLogs,
       );
     });
+    this.logDispatchEvents(dispatchLogs);
+    return result;
   }
 
   private async dispatchReadyTasksInTransaction(
     transaction: Prisma.TransactionClient,
     workflowExecutionId: string,
+    dispatchLogs?: DispatchLog[],
   ): Promise<{ selected: number; queued: number }> {
     const readyTasks = await transaction.taskExecution.findMany({
       where: {
@@ -65,8 +105,21 @@ export class SchedulerService {
 
     let queued = 0;
     for (const task of readyTasks) {
-      if (await this.claimTaskForDispatchInTransaction(transaction, task.id)) {
+      const claim = await this.claimTaskForDispatchInTransaction(
+        transaction,
+        task.id,
+      );
+      if (claim.queued) {
         queued += 1;
+        if (claim.attemptCount > 0) {
+          dispatchLogs?.push({
+            taskExecutionId: task.id,
+            workflowExecutionId,
+            attemptCount: claim.attemptCount,
+            outboxId: claim.outboxId,
+            retry: true,
+          });
+        }
       }
     }
 
@@ -76,61 +129,90 @@ export class SchedulerService {
   async reconcileExecution(
     workflowExecutionId: string,
   ): Promise<WorkflowExecutionStatus | null> {
+    const logs: SchedulerLogPayload[] = [];
+    const dispatchLogs: DispatchLog[] = [];
     // The workflow execution row is the coordination unit. Holding its
     // PostgreSQL row lock for the whole reconciliation transaction ensures
     // concurrent scheduler processes cannot own the same execution, while
     // SKIP LOCKED lets them process other executions and releases the lock
     // automatically if a scheduler disconnects or crashes.
-    return this.prisma.$transaction(async (transaction) => {
-      const lockedExecution = await this.lockWorkflowExecution(
-        transaction,
-        workflowExecutionId,
-      );
-      if (!lockedExecution) {
-        const current = await transaction.workflowExecution.findUnique({
-          where: { id: workflowExecutionId },
-          select: { status: true },
-        });
-        return current?.status ?? null;
-      }
+    const result = await this.prisma.$transaction(async (transaction) => {
+        const lockedExecution = await this.lockWorkflowExecution(
+          transaction,
+          workflowExecutionId,
+        );
+        if (!lockedExecution) {
+          const current = await transaction.workflowExecution.findUnique({
+            where: { id: workflowExecutionId },
+            select: { status: true },
+          });
+          return current?.status ?? null;
+        }
 
-      let status = await this.aggregateExecutionStatusInTransaction(
-        transaction,
-        workflowExecutionId,
-        lockedExecution.status,
-      );
-      if (status !== WorkflowExecutionStatus.RUNNING) return status;
+        let status = await this.aggregateExecutionStatusInTransaction(
+          transaction,
+          workflowExecutionId,
+          lockedExecution.status,
+        );
+        if (status !== WorkflowExecutionStatus.RUNNING) return status;
 
-      // Expired running leases are requeued with a durable dispatch row while
-      // the workflow execution lock is held. Recovery locks each lease row as
-      // well as its task row so a concurrent renewal cannot be overwritten by a
-      // stale expiration snapshot. The next claim reuses the lease row,
-      // advances its fencing token, and starts a new attempt.
-      await this.recoverExpiredLeasesInTransaction(
-        transaction,
-        workflowExecutionId,
-      );
-      await this.releaseReadyDependents(transaction, workflowExecutionId);
-      await this.dispatchReadyTasksInTransaction(
-        transaction,
-        workflowExecutionId,
-      );
-      status = await this.aggregateExecutionStatusInTransaction(
-        transaction,
-        workflowExecutionId,
-      );
-      return status;
+        // Expired running leases are retired as timed-out attempts and then
+        // enter the same retry/backoff policy as handler failures. A task that
+        // has exhausted its attempts becomes terminally FAILED instead.
+        await this.recoverExpiredLeasesInTransaction(
+          transaction,
+          workflowExecutionId,
+          logs,
+        );
+        await this.promoteDueRetriesInTransaction(
+          transaction,
+          workflowExecutionId,
+          logs,
+        );
+
+        // Recovery can exhaust the last attempt and terminally fail the
+        // workflow. Aggregate before releasing or dispatching work so no new
+        // task is queued after a permanent failure.
+        status = await this.aggregateExecutionStatusInTransaction(
+          transaction,
+          workflowExecutionId,
+          lockedExecution.status,
+        );
+        if (status !== WorkflowExecutionStatus.RUNNING) return status;
+
+        await this.releaseReadyDependents(transaction, workflowExecutionId);
+        await this.dispatchReadyTasksInTransaction(
+          transaction,
+          workflowExecutionId,
+          dispatchLogs,
+        );
+        status = await this.aggregateExecutionStatusInTransaction(
+          transaction,
+          workflowExecutionId,
+        );
+        return status;
     });
+    for (const payload of logs) {
+      this.logger.warn(JSON.stringify(payload));
+    }
+    this.logDispatchEvents(dispatchLogs);
+    return result;
   }
 
   private async recoverExpiredLeasesInTransaction(
     transaction: Prisma.TransactionClient,
     workflowExecutionId: string,
+    logs?: SchedulerLogPayload[],
   ): Promise<number> {
     const expiredTasks = await transaction.$queryRaw<ExpiredLeaseTaskRow[]>`
       SELECT
         te."id" AS "id",
         te."attemptCount" AS "attemptCount",
+        te."maxAttempts" AS "maxAttempts",
+        te."retryInitialDelaySeconds" AS "retryInitialDelaySeconds",
+        te."retryMaxDelaySeconds" AS "retryMaxDelaySeconds",
+        te."retryBackoffMultiplier" AS "retryBackoffMultiplier",
+        te."retryJitterRatio" AS "retryJitterRatio",
         lease."workerId" AS "leaseWorkerId",
         statement_timestamp() AS "recoveredAt"
       FROM "TaskExecution" te
@@ -144,9 +226,23 @@ export class SchedulerService {
     `;
 
     let recovered = 0;
-    const recoveredAt = expiredTasks[0]?.recoveredAt ?? new Date();
     for (const task of expiredTasks) {
-      await transaction.taskAttempt.updateMany({
+      const recoveredAt = task.recoveredAt;
+      const retryScheduled = hasRetryAttemptRemaining(task, task.attemptCount);
+      const delayMs = retryScheduled
+        ? calculateRetryDelayMs(task, task.attemptCount)
+        : 0;
+      const nextRetryAt = retryScheduled
+        ? new Date(recoveredAt.getTime() + delayMs)
+        : null;
+      const timeoutError = leaseExpiredFailure(task.leaseWorkerId, {
+        attempt: task.attemptCount,
+        maxAttempts: task.maxAttempts,
+        ...(retryScheduled ? {} : { retryExhausted: true }),
+      });
+      const persistedError = toPrismaJsonObject(timeoutError);
+
+      const attemptUpdate = await transaction.taskAttempt.updateMany({
         where: {
           taskExecutionId: task.id,
           attemptNumber: task.attemptCount,
@@ -155,39 +251,140 @@ export class SchedulerService {
         data: {
           status: TaskAttemptStatus.TIMED_OUT,
           completedAt: recoveredAt,
-          error: {
-            name: 'TaskLeaseExpiredError',
-            message: `Task lease expired for worker ${task.leaseWorkerId}`,
-          },
+          error: persistedError,
         },
       });
+      if (attemptUpdate.count !== 1) {
+        throw new Error(
+          `Expired task execution ${task.id} has no matching running attempt`,
+        );
+      }
 
-      const requeued = await transaction.taskExecution.updateMany({
+      const transitioned = await transaction.taskExecution.updateMany({
         where: {
           id: task.id,
           status: TaskExecutionStatus.RUNNING,
           attemptCount: task.attemptCount,
         },
-        data: { status: TaskExecutionStatus.QUEUED },
+        data: {
+          status: retryScheduled
+            ? TaskExecutionStatus.RETRY_WAIT
+            : TaskExecutionStatus.FAILED,
+          error: persistedError,
+          nextRetryAt,
+          completedAt: retryScheduled ? null : recoveredAt,
+        },
       });
-      if (requeued.count !== 1) {
+      if (transitioned.count !== 1) {
         throw new Error(
           `Expired task execution ${task.id} changed during recovery`,
         );
       }
 
-      await transaction.outbox.create({
-        data: {
-          eventType: 'task.execution.dispatch',
-          aggregateType: 'TaskExecution',
-          aggregateId: task.id,
-          payload: { taskExecutionId: task.id },
+      logs?.push(
+        {
+          event: 'task.attempt.timed_out',
+          source: 'lease_recovery',
+          workflowExecutionId,
+          taskExecutionId: task.id,
+          attemptNumber: task.attemptCount,
+          maxAttempts: task.maxAttempts,
+          workerId: task.leaseWorkerId,
+          recoveredAt: recoveredAt.toISOString(),
+          retryScheduled,
+          nextRetryAt: nextRetryAt?.toISOString(),
         },
-      });
+        retryScheduled
+          ? {
+              event: 'task.retry.scheduled',
+              source: 'lease_recovery',
+              workflowExecutionId,
+              taskExecutionId: task.id,
+              attemptNumber: task.attemptCount,
+              maxAttempts: task.maxAttempts,
+              delayMs,
+              nextRetryAt: nextRetryAt?.toISOString(),
+              workerId: task.leaseWorkerId,
+              failureCode: timeoutError.code,
+            }
+          : {
+              event: 'task.retry.exhausted',
+              source: 'lease_recovery',
+              workflowExecutionId,
+              taskExecutionId: task.id,
+              attemptNumber: task.attemptCount,
+              maxAttempts: task.maxAttempts,
+              workerId: task.leaseWorkerId,
+              failureCode: timeoutError.code,
+            },
+      );
       recovered += 1;
     }
 
     return recovered;
+  }
+
+  private async promoteDueRetriesInTransaction(
+    transaction: Prisma.TransactionClient,
+    workflowExecutionId: string,
+    logs?: SchedulerLogPayload[],
+  ): Promise<number> {
+    // PostgreSQL time decides eligibility. The workflow row lock serializes
+    // schedulers for this execution, and SKIP LOCKED avoids waiting on a task
+    // row currently being updated by a worker persisting a failure.
+    const promoted = await transaction.$queryRaw<PromotedRetryRow[]>`
+      WITH due AS (
+        SELECT "id", "nextRetryAt", "attemptCount"
+        FROM "TaskExecution"
+        WHERE "workflowExecutionId" = ${workflowExecutionId}::uuid
+          AND "status" = 'RETRY_WAIT'
+          AND "nextRetryAt" IS NOT NULL
+          AND "nextRetryAt" <= statement_timestamp()
+          AND "attemptCount" < "maxAttempts"
+        FOR UPDATE SKIP LOCKED
+      )
+      UPDATE "TaskExecution" AS te
+      SET
+        "status" = 'READY',
+        "nextRetryAt" = NULL
+      FROM due
+      WHERE te."id" = due."id"
+      RETURNING
+        te."id" AS "id",
+        due."attemptCount" AS "attemptCount",
+        due."nextRetryAt" AS "scheduledRetryAt",
+        statement_timestamp() AS "promotedAt"
+    `;
+
+    for (const task of promoted) {
+      logs?.push({
+        event: 'task.retry.eligible',
+        source: 'scheduler',
+        workflowExecutionId,
+        taskExecutionId: task.id,
+        attemptCount: task.attemptCount,
+        scheduledRetryAt: task.scheduledRetryAt.toISOString(),
+        promotedAt: task.promotedAt.toISOString(),
+      });
+    }
+    return promoted.length;
+  }
+
+  private logDispatchEvents(dispatchLogs: DispatchLog[]): void {
+    for (const dispatch of dispatchLogs) {
+      if (!dispatch.retry) continue;
+      this.logger.log(
+        JSON.stringify({
+          event: 'task.retry.dispatched',
+          workflowExecutionId: dispatch.workflowExecutionId,
+          taskExecutionId: dispatch.taskExecutionId,
+          attemptNumber: dispatch.attemptCount,
+          nextAttemptNumber: dispatch.attemptCount + 1,
+          outboxId: dispatch.outboxId,
+          source: 'scheduler',
+        }),
+      );
+    }
   }
 
   private async releaseReadyDependents(
@@ -322,6 +519,10 @@ export class SchedulerService {
             select: {
               id: true,
               maxAttempts: true,
+              retryInitialDelaySeconds: true,
+              retryMaxDelaySeconds: true,
+              retryBackoffMultiplier: true,
+              retryJitterRatio: true,
             },
           },
         },
@@ -351,6 +552,10 @@ export class SchedulerService {
               ? TaskExecutionStatus.BLOCKED
               : TaskExecutionStatus.READY,
             maxAttempts: task.maxAttempts,
+            retryInitialDelaySeconds: task.retryInitialDelaySeconds,
+            retryMaxDelaySeconds: task.retryMaxDelaySeconds,
+            retryBackoffMultiplier: task.retryBackoffMultiplier,
+            retryJitterRatio: task.retryJitterRatio,
           })),
           skipDuplicates: true,
         });
@@ -373,15 +578,35 @@ export class SchedulerService {
   }
 
   async claimTaskForDispatch(taskExecutionId: string): Promise<boolean> {
-    return this.prisma.$transaction((transaction) =>
-      this.claimTaskForDispatchInTransaction(transaction, taskExecutionId),
-    );
+    const dispatchLogs: DispatchLog[] = [];
+    const queued = await this.prisma.$transaction(async (transaction) => {
+      const claim = await this.claimTaskForDispatchInTransaction(
+        transaction,
+        taskExecutionId,
+      );
+      if (
+        claim.queued &&
+        claim.attemptCount > 0 &&
+        claim.workflowExecutionId
+      ) {
+        dispatchLogs.push({
+          taskExecutionId,
+          workflowExecutionId: claim.workflowExecutionId,
+          attemptCount: claim.attemptCount,
+          outboxId: claim.outboxId,
+          retry: true,
+        });
+      }
+      return claim.queued;
+    });
+    this.logDispatchEvents(dispatchLogs);
+    return queued;
   }
 
   private async claimTaskForDispatchInTransaction(
     transaction: Prisma.TransactionClient,
     taskExecutionId: string,
-  ): Promise<boolean> {
+  ): Promise<DispatchClaimResult> {
     // Dependency evaluation, READY -> QUEUED, and outbox creation commit as
     // one unit; the publisher only sees durable dispatch decisions.
     const taskExecution = await transaction.taskExecution.findUnique({
@@ -392,6 +617,7 @@ export class SchedulerService {
         workflowVersionId: true,
         status: true,
         taskDefinitionId: true,
+        attemptCount: true,
         workflowExecution: { select: { status: true } },
       },
     });
@@ -399,11 +625,13 @@ export class SchedulerService {
     if (!taskExecution) {
       throw new NotFoundException('Task execution not found');
     }
+    const attemptCount = taskExecution.attemptCount ?? 0;
+    const workflowExecutionId = taskExecution.workflowExecutionId;
     if (
       taskExecution.status !== TaskExecutionStatus.READY ||
       taskExecution.workflowExecution.status !== WorkflowExecutionStatus.RUNNING
     ) {
-      return false;
+      return { queued: false, attemptCount, workflowExecutionId };
     }
 
     const ready = await this.areDependenciesSatisfied(
@@ -411,7 +639,7 @@ export class SchedulerService {
       taskExecution,
     );
     if (!ready) {
-      return false;
+      return { queued: false, attemptCount, workflowExecutionId };
     }
 
     const claim = await transaction.taskExecution.updateMany({
@@ -425,18 +653,24 @@ export class SchedulerService {
       data: { status: TaskExecutionStatus.QUEUED },
     });
 
-    if (claim.count === 1) {
-      await transaction.outbox.create({
-        data: {
-          eventType: 'task.execution.dispatch',
-          aggregateType: 'TaskExecution',
-          aggregateId: taskExecution.id,
-          payload: { taskExecutionId: taskExecution.id },
-        },
-      });
+    if (claim.count !== 1) {
+      return { queued: false, attemptCount, workflowExecutionId };
     }
 
-    return claim.count === 1;
+    const outbox = await transaction.outbox.create({
+      data: {
+        eventType: 'task.execution.dispatch',
+        aggregateType: 'TaskExecution',
+        aggregateId: taskExecution.id,
+        payload: { taskExecutionId: taskExecution.id },
+      },
+    });
+    return {
+      queued: true,
+      attemptCount,
+      workflowExecutionId,
+      outboxId: outbox?.id,
+    };
   }
 
   private async lockWorkflowExecution(

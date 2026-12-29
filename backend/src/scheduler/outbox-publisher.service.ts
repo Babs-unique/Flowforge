@@ -3,6 +3,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import type { Queue } from 'bullmq';
+import {
+  sanitizeFailureText,
+  toSafeErrorMessage,
+  toSafeErrorName,
+} from '../common/sanitization.js';
 import { OutboxStatus, Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
@@ -13,6 +18,7 @@ import {
 const OUTBOX_EVENT_TYPE = 'task.execution.dispatch';
 const OUTBOX_LOCK_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_RETRY_DELAY_MS = 5 * 60 * 1000;
+const DEFAULT_PUBLISH_TIMEOUT_MS = 5000;
 
 @Injectable()
 export class OutboxPublisherService {
@@ -23,6 +29,7 @@ export class OutboxPublisherService {
   private lastRunAt = 0;
   private readonly intervalMs: number;
   private readonly batchSize: number;
+  private readonly publishTimeoutMs: number;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -31,6 +38,10 @@ export class OutboxPublisherService {
   ) {
     this.intervalMs = config.get<number>('SCHEDULER_POLL_INTERVAL_MS', 5000);
     this.batchSize = config.get<number>('SCHEDULER_BATCH_SIZE', 100);
+    this.publishTimeoutMs = config.get<number>(
+      'OUTBOX_PUBLISH_TIMEOUT_MS',
+      DEFAULT_PUBLISH_TIMEOUT_MS,
+    );
   }
 
   @Cron(CronExpression.EVERY_SECOND, { name: 'flowforge-outbox-publisher' })
@@ -61,7 +72,46 @@ export class OutboxPublisherService {
     try {
       await this.publishBatch(now);
     } catch (error) {
-      this.logger.error('Outbox publisher cycle failed', error);
+      this.logger.error(
+        JSON.stringify({
+          event: 'outbox.connectivity.failure',
+          operation: 'outbox_publish_cycle',
+          dependency: 'postgresql',
+          errorName: toSafeErrorName(error),
+          error: toSafeErrorMessage(error, 'Outbox publisher cycle failed'),
+        }),
+      );
+    }
+  }
+
+  private async publishWithTimeout(
+    outboxId: string,
+    taskExecutionId: string,
+  ): Promise<void> {
+    // Redis clients can keep an offline command queued indefinitely while the
+    // server is unreachable. Bound each publish attempt so the outbox row is
+    // recorded as FAILED and retried instead of staying PROCESSING forever.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(
+          new Error(
+            `Redis queue publication timed out after ${this.publishTimeoutMs}ms`,
+          ),
+        );
+      }, this.publishTimeoutMs);
+    });
+    try {
+      await Promise.race([
+        this.queue.add(
+          TASK_EXECUTION_JOB,
+          { taskExecutionId },
+          { jobId: outboxId },
+        ),
+        timeout,
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -121,41 +171,27 @@ export class OutboxPublisherService {
       if (claim.count !== 1) continue;
       const claimedAttempt = candidate.attempts + 1;
 
+      const payload = candidate.payload as Prisma.JsonObject;
+      const taskExecutionId =
+        typeof payload.taskExecutionId === 'string'
+          ? payload.taskExecutionId
+          : undefined;
+
       try {
-        const payload = candidate.payload as Prisma.JsonObject;
-        const taskExecutionId = payload.taskExecutionId;
-        if (typeof taskExecutionId !== 'string') {
+        if (!taskExecutionId) {
           throw new Error('Outbox payload is missing taskExecutionId');
         }
-
-        await this.queue.add(
-          TASK_EXECUTION_JOB,
-          { taskExecutionId },
-          { jobId: candidate.id },
-        );
-        const acknowledgement = await this.prisma.outbox.updateMany({
-          where: {
-            id: candidate.id,
-            status: OutboxStatus.PROCESSING,
-            lockedAt: claimAt,
-            attempts: claimedAttempt,
-          },
-          data: {
-            status: OutboxStatus.PUBLISHED,
-            publishedAt: new Date(),
-            lockedAt: null,
-            nextAttemptAt: null,
-            lastError: null,
-          },
-        });
-        if (acknowledgement.count !== 1) continue;
-        published += 1;
+        await this.publishWithTimeout(candidate.id, taskExecutionId);
       } catch (error) {
         const delay = Math.min(
           1000 * 2 ** Math.min(claimedAttempt - 1, 18),
           MAX_RETRY_DELAY_MS,
         );
-        const message = error instanceof Error ? error.message : String(error);
+        const message = sanitizeFailureText(
+          toSafeErrorMessage(error, 'Outbox publication failed'),
+          'Outbox publication failed',
+          1000,
+        );
         const failureUpdate = await this.prisma.outbox.updateMany({
           where: {
             id: candidate.id,
@@ -165,17 +201,98 @@ export class OutboxPublisherService {
           },
           data: {
             status: OutboxStatus.FAILED,
-            lastError: message.slice(0, 4000),
+            lastError: message,
             nextAttemptAt: new Date(now.getTime() + delay),
             lockedAt: null,
           },
         });
-        if (failureUpdate.count !== 1) continue;
+        if (failureUpdate.count !== 1) {
+          this.logger.warn(
+            JSON.stringify({
+              event: 'outbox.claim.lost',
+              outboxId: candidate.id,
+              aggregateId: candidate.aggregateId,
+              taskExecutionId,
+              attempt: claimedAttempt,
+              operation: 'record_failure',
+            }),
+          );
+          continue;
+        }
         failed += 1;
         this.logger.error(
-          `Failed to publish outbox record ${candidate.id}: ${message}`,
+          JSON.stringify({
+            event: 'outbox.publish.failed',
+            dependency: 'redis',
+            operation: 'queue_publish',
+            outboxId: candidate.id,
+            aggregateId: candidate.aggregateId,
+            taskExecutionId,
+            attempt: claimedAttempt,
+            jobId: candidate.id,
+            nextRetryAt: new Date(now.getTime() + delay).toISOString(),
+            errorName: toSafeErrorName(error),
+            error: message,
+          }),
+        );
+        continue;
+      }
+
+      const acknowledgement = await this.prisma.outbox.updateMany({
+        where: {
+          id: candidate.id,
+          status: OutboxStatus.PROCESSING,
+          lockedAt: claimAt,
+          attempts: claimedAttempt,
+        },
+        data: {
+          status: OutboxStatus.PUBLISHED,
+          publishedAt: new Date(),
+          lockedAt: null,
+          nextAttemptAt: null,
+          lastError: null,
+        },
+      });
+      if (acknowledgement.count !== 1) {
+        this.logger.warn(
+          JSON.stringify({
+            event: 'outbox.claim.lost',
+            outboxId: candidate.id,
+            aggregateId: candidate.aggregateId,
+            taskExecutionId,
+            attempt: claimedAttempt,
+            operation: 'acknowledge',
+          }),
+        );
+        continue;
+      }
+      published += 1;
+      if (
+        candidate.status === OutboxStatus.FAILED ||
+        candidate.status === OutboxStatus.PROCESSING
+      ) {
+        this.logger.warn(
+          JSON.stringify({
+            event: 'outbox.publish.recovered',
+            outboxId: candidate.id,
+            aggregateId: candidate.aggregateId,
+            taskExecutionId,
+            attempt: claimedAttempt,
+            previousStatus: candidate.status,
+            jobId: candidate.id,
+          }),
         );
       }
+      this.logger.log(
+        JSON.stringify({
+          event: 'task.dispatch.published',
+          outboxId: candidate.id,
+          aggregateId: candidate.aggregateId,
+          taskExecutionId,
+          attempt: claimedAttempt,
+          jobId: candidate.id,
+        }),
+      );
     }
 
     return { published, failed };
