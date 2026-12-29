@@ -1,11 +1,30 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import {
-  DependencyCondition,
   Prisma,
   TaskExecutionStatus,
   WorkflowExecutionStatus,
 } from '../generated/prisma/client.js';
+import { APPROVAL_GATE_HANDLER_KEY } from '../approvals/approval.constants.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import {
+  evaluateDependencySet,
+  type DependencyEvaluationInput,
+} from './dependency-evaluator.js';
+
+export type TaskDependencyEvaluationResult =
+  | 'not-blocked'
+  | 'pending'
+  | 'ready'
+  | 'waiting-approval'
+  | 'skipped';
+
+const SKIPPED_DEPENDENCY_ERROR = {
+  name: 'DependencyConditionNotMetError',
+  message: 'One or more dependency conditions were not satisfied',
+  category: 'configuration',
+  retryable: false,
+  code: 'DEPENDENCY_CONDITION_NOT_MET',
+} as const;
 
 @Injectable()
 export class DependencyService {
@@ -15,21 +34,32 @@ export class DependencyService {
     taskExecutionId: string,
     transaction?: Prisma.TransactionClient,
   ): Promise<boolean> {
+    const result = await this.evaluateTaskDependencies(
+      taskExecutionId,
+      transaction,
+    );
+    return result === 'ready';
+  }
+
+  async evaluateTaskDependencies(
+    taskExecutionId: string,
+    transaction?: Prisma.TransactionClient,
+  ): Promise<TaskDependencyEvaluationResult> {
     if (transaction) {
-      return this.evaluateTaskReadinessInTransaction(
+      return this.evaluateTaskDependenciesInTransaction(
         transaction,
         taskExecutionId,
       );
     }
     return this.prisma.$transaction((client) =>
-      this.evaluateTaskReadinessInTransaction(client, taskExecutionId),
+      this.evaluateTaskDependenciesInTransaction(client, taskExecutionId),
     );
   }
 
-  private async evaluateTaskReadinessInTransaction(
+  private async evaluateTaskDependenciesInTransaction(
     transaction: Prisma.TransactionClient,
     taskExecutionId: string,
-  ): Promise<boolean> {
+  ): Promise<TaskDependencyEvaluationResult> {
     const taskExecution = await transaction.taskExecution.findUnique({
       where: { id: taskExecutionId },
       select: {
@@ -38,6 +68,7 @@ export class DependencyService {
         workflowVersionId: true,
         status: true,
         taskDefinitionId: true,
+        taskDefinition: { select: { handlerKey: true } },
         workflowExecution: { select: { status: true } },
       },
     });
@@ -49,7 +80,7 @@ export class DependencyService {
       taskExecution.status !== TaskExecutionStatus.BLOCKED ||
       taskExecution.workflowExecution.status !== WorkflowExecutionStatus.RUNNING
     ) {
-      return false;
+      return 'not-blocked';
     }
 
     const dependencies = await transaction.taskDependency.findMany({
@@ -87,24 +118,63 @@ export class DependencyService {
       ]),
     );
 
-    const ready = dependencies.every(
-      (dependency) =>
-        dependency.condition === DependencyCondition.SUCCESS &&
-        predecessorStatuses.get(dependency.predecessorTaskId) ===
-          TaskExecutionStatus.COMPLETED,
+    const inputs: DependencyEvaluationInput[] = dependencies.map(
+      (dependency) => ({
+        predecessorTaskId: dependency.predecessorTaskId,
+        condition: dependency.condition,
+        predecessorStatus: predecessorStatuses.get(
+          dependency.predecessorTaskId,
+        ),
+      }),
     );
-    if (!ready) {
-      return false;
+    const evaluation = evaluateDependencySet(inputs);
+
+    if (evaluation === 'pending') {
+      return 'pending';
     }
 
+    if (evaluation === 'unsatisfied') {
+      const transition = await transaction.taskExecution.updateMany({
+        where: {
+          id: taskExecution.id,
+          status: TaskExecutionStatus.BLOCKED,
+        },
+        data: {
+          status: TaskExecutionStatus.SKIPPED,
+          completedAt: new Date(),
+          error: SKIPPED_DEPENDENCY_ERROR as Prisma.InputJsonObject,
+        },
+      });
+      return transition.count === 1 ? 'skipped' : 'not-blocked';
+    }
+
+    const isApprovalGate =
+      taskExecution.taskDefinition?.handlerKey ===
+      APPROVAL_GATE_HANDLER_KEY;
+    const nextStatus = isApprovalGate
+      ? TaskExecutionStatus.WAITING_APPROVAL
+      : TaskExecutionStatus.READY;
     const transition = await transaction.taskExecution.updateMany({
       where: {
         id: taskExecution.id,
         status: TaskExecutionStatus.BLOCKED,
       },
-      data: { status: TaskExecutionStatus.READY },
+      data: { status: nextStatus },
     });
+    if (transition.count !== 1) {
+      return 'not-blocked';
+    }
 
-    return transition.count === 1;
+    if (isApprovalGate) {
+      await transaction.approvalRequest.create({
+        data: {
+          workflowExecutionId: taskExecution.workflowExecutionId,
+          taskExecutionId: taskExecution.id,
+        },
+      });
+      return 'waiting-approval';
+    }
+
+    return 'ready';
   }
 }

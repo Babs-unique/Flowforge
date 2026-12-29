@@ -55,10 +55,19 @@ describe('Task definition DTOs', () => {
     });
     await expect(validate(valid)).resolves.toHaveLength(0);
 
+    for (const condition of ['SUCCESS', 'FAILURE', 'ALWAYS']) {
+      const conditional = plainToInstance(CreateTaskDependencyDto, {
+        predecessorTaskId: '4a79c6be-20a6-44d8-9d8e-1fb6fae17d95',
+        dependentTaskId: '20cc4f08-e68a-4a46-9e1d-39df7cd22d8b',
+        condition,
+      });
+      await expect(validate(conditional)).resolves.toHaveLength(0);
+    }
+
     const invalid = plainToInstance(CreateTaskDependencyDto, {
       predecessorTaskId: 'not-a-uuid',
       dependentTaskId: '20cc4f08-e68a-4a46-9e1d-39df7cd22d8b',
-      condition: 'ALWAYS',
+      condition: 'NEVER',
     });
     const errors = await validate(invalid);
     expect(errors.map((error) => error.property)).toEqual(
@@ -67,7 +76,7 @@ describe('Task definition DTOs', () => {
 
     const invalidUpdate = plainToInstance(UpdateTaskDependencyDto, {
       dependentTaskId: null,
-      condition: 'ALWAYS',
+      condition: 'NEVER',
     });
     const updateErrors = await validate(invalidUpdate);
     expect(updateErrors.map((error) => error.property)).toEqual(

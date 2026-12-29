@@ -76,6 +76,54 @@ function poll() {
 }
 poll();
 `;
+const pollApprovalScript = ({
+  workflowVariable,
+  executionVariable,
+  approvalVariable,
+  testName,
+}) => `
+pm.test("HTTP 200", () => pm.response.to.have.status(200));
+const accessCookie = pm.collectionVariables.get("workerAccessCookie");
+const executionId = pm.collectionVariables.get(${JSON.stringify(executionVariable)});
+const workflowId = pm.environment.get(${JSON.stringify(workflowVariable)});
+const organizationId = pm.environment.get("acmeOrganizationId");
+const url = pm.environment.get("baseUrl") + "/organizations/" + organizationId + "/workflows/" + workflowId + "/executions/" + executionId + "/approvals?status=PENDING";
+let attempts = 0;
+const maxAttempts = 30;
+function poll() {
+  attempts += 1;
+  pm.sendRequest({
+    url: url,
+    method: "GET",
+    header: { Cookie: "flowforge_access=" + accessCookie },
+  }, (error, response) => {
+    if (error) {
+      pm.test("Approval polling request succeeds", () => {
+        throw error;
+      });
+      return;
+    }
+    const envelope = response.json();
+    const page = envelope && envelope.success === true ? envelope.data : undefined;
+    const approval = page && Array.isArray(page.data)
+      ? page.data.find((item) => item.status === "PENDING")
+      : undefined;
+    if (approval || attempts >= maxAttempts) {
+      pm.test(${JSON.stringify(testName)}, () => {
+        pm.expect(response.code).to.eql(200);
+        pm.expect(envelope.success).to.eql(true);
+        pm.expect(approval, "expected a pending approval request").to.exist;
+        if (approval) {
+          pm.collectionVariables.set(${JSON.stringify(approvalVariable)}, approval.id);
+        }
+      });
+      return;
+    }
+    setTimeout(poll, 500);
+  });
+}
+poll();
+`;
 const wrapScript = (script) => [
   '(() => {',
   ...script.trim().split('\n'),
@@ -177,6 +225,13 @@ const collection = {
     'workerEchoExecutionId',
     'workerFailureExecutionId',
     'workerDependencyExecutionId',
+    'workerApprovalExecutionId',
+    'workerApprovalRequestId',
+    'workerRejectedExecutionId',
+    'workerRejectedApprovalRequestId',
+    'workerCancelExecutionId',
+    'workerCancelApprovalRequestId',
+    'workerBranchingExecutionId',
     'workerAccessCookie',
     'oldRefreshToken',
     'rotatedRefreshToken',
@@ -369,7 +424,607 @@ pm.collectionVariables.set("rotatedRefreshToken", rotatedRefreshToken);
         },
       ),
     ]),
-    folder('02 - Organizations and membership', [
+    folder('02 - Phase 8 advanced workflow controls, approvals, and branching', [
+      request(
+        'Login seeded Owner A for Phase 8 execution setup',
+        'POST',
+        '/auth/login',
+        {
+          status: 200,
+          body: { email: '{{ownerAEmail}}', password: '{{password}}' },
+          test: ok(
+            200,
+            cookies +
+              captureData('pm.collectionVariables.set("ownerAId", data.id);') +
+              `
+pm.collectionVariables.set("workerAccessCookie", cookieValue("flowforge_access"));
+`,
+          ),
+        },
+      ),
+      request(
+        'Start execution on approval workflow',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions',
+        {
+          status: 201,
+          body: { input: { requestId: 'worker-approval-{{runId}}' } },
+          test: ok(
+            201,
+            captureData(`
+pm.collectionVariables.set("workerApprovalExecutionId", data.id);
+pm.expect(data.status).to.eql("PENDING");
+pm.expect(data.workflowVersionId).to.eql(pm.environment.get("workerApprovalV1Id"));
+pm.expect(data.taskExecutions).to.have.length(3);
+pm.expect(data.taskExecutions.every((item) => item.status === "BLOCKED" && item.attemptCount === 0)).to.eql(true);
+`),
+          ),
+        },
+      ),
+      request(
+        'Poll approvals until approval gate is waiting without a worker lease',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerApprovalExecutionId}}/approvals?status=PENDING',
+        {
+          status: 200,
+          test: pollApprovalScript({
+            workflowVariable: 'workerApprovalWorkflowId',
+            executionVariable: 'workerApprovalExecutionId',
+            approvalVariable: 'workerApprovalRequestId',
+            testName:
+              'Scheduler creates a pending approval request for the approval gate',
+          }),
+        },
+      ),
+      request(
+        'Login seeded Member A for approval authorization checks',
+        'POST',
+        '/auth/login',
+        {
+          status: 200,
+          body: { email: '{{memberAEmail}}', password: '{{password}}' },
+          test: ok(200),
+        },
+      ),
+      request(
+        'Member can list execution approvals',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerApprovalExecutionId}}/approvals?status=PENDING',
+        {
+          status: 200,
+          test: ok(
+            200,
+            captureData(`
+pm.expect(data.total).to.eql(1);
+pm.expect(data.data).to.have.length(1);
+const approval = data.data[0];
+pm.expect(approval.id).to.eql(pm.collectionVariables.get("workerApprovalRequestId"));
+pm.expect(approval.status).to.eql("PENDING");
+pm.expect(approval.taskExecution.status).to.eql("WAITING_APPROVAL");
+pm.expect(approval.taskExecution.taskDefinition.handlerKey).to.eql("approval.gate");
+`),
+          ),
+        },
+      ),
+      request(
+        'Member cannot pause an execution',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerApprovalExecutionId}}/pause',
+        {
+          status: 403,
+          test: fail(403),
+        },
+      ),
+      request(
+        'Member cannot approve an approval request',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerApprovalExecutionId}}/approvals/{{workerApprovalRequestId}}/approve',
+        {
+          status: 403,
+          body: { comment: 'member attempt' },
+          test: fail(403),
+        },
+      ),
+      request(
+        'Reject malformed approval status filter',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerApprovalExecutionId}}/approvals?status=NOT_A_STATUS',
+        {
+          status: 400,
+          test: fail(400),
+        },
+      ),
+      request(
+        'Login seeded Owner A for Phase 8 controls',
+        'POST',
+        '/auth/login',
+        {
+          status: 200,
+          body: { email: '{{ownerAEmail}}', password: '{{password}}' },
+          test: ok(
+            200,
+            cookies +
+              `
+pm.collectionVariables.set("workerAccessCookie", cookieValue("flowforge_access"));
+`,
+          ),
+        },
+      ),
+      request(
+        'Pause running execution',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerApprovalExecutionId}}/pause',
+        {
+          status: 200,
+          test: ok(
+            200,
+            captureData(`
+pm.expect(data.status).to.eql("PAUSED");
+pm.expect(data.completedAt).to.eql(null);
+`),
+          ),
+        },
+      ),
+      request(
+        'Reject repeated pause of a paused execution',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerApprovalExecutionId}}/pause',
+        {
+          status: 409,
+          test: fail(409),
+        },
+      ),
+      request(
+        'Resume paused execution',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerApprovalExecutionId}}/resume',
+        {
+          status: 200,
+          test: ok(
+            200,
+            captureData(`
+pm.expect(data.status).to.eql("RUNNING");
+`),
+          ),
+        },
+      ),
+      request(
+        'Reject repeated resume of a running execution',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerApprovalExecutionId}}/resume',
+        {
+          status: 409,
+          test: fail(409),
+        },
+      ),
+      request(
+        'Approve pending approval request',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerApprovalExecutionId}}/approvals/{{workerApprovalRequestId}}/approve',
+        {
+          status: 200,
+          body: { comment: 'Approved by manual API run' },
+          test: ok(
+            200,
+            captureData(`
+pm.expect(data.status).to.eql("APPROVED");
+pm.expect(data.decisionComment).to.eql("Approved by manual API run");
+pm.expect(data.decidedByUserId).to.eql(pm.collectionVariables.get("ownerAId"));
+pm.expect(data.decidedAt).to.be.a("string");
+pm.collectionVariables.set("workerApprovedAt", data.decidedAt);
+`),
+          ),
+        },
+      ),
+      request(
+        'Repeat approval is idempotent',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerApprovalExecutionId}}/approvals/{{workerApprovalRequestId}}/approve',
+        {
+          status: 200,
+          body: { comment: 'Ignored repeat comment' },
+          test: ok(
+            200,
+            captureData(`
+pm.expect(data.status).to.eql("APPROVED");
+pm.expect(data.decidedAt).to.eql(pm.collectionVariables.get("workerApprovedAt"));
+pm.expect(data.decisionComment).to.eql("Approved by manual API run");
+`),
+          ),
+        },
+      ),
+      request(
+        'Reject conflicting decision on approved request',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerApprovalExecutionId}}/approvals/{{workerApprovalRequestId}}/reject',
+        {
+          status: 409,
+          body: { comment: 'conflict' },
+          test: fail(409),
+        },
+      ),
+      request(
+        'Poll execution until approved branch completes',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerApprovalExecutionId}}',
+        {
+          status: 200,
+          test: pollExecutionScript({
+            workflowVariable: 'workerApprovalWorkflowId',
+            executionVariable: 'workerApprovalExecutionId',
+            expectedStatus: 'COMPLETED',
+            testName:
+              'Approved branch executes and completes the workflow',
+          }),
+        },
+      ),
+      request(
+        'Verify approved execution branches and skipped failure path',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerApprovalExecutionId}}',
+        {
+          status: 200,
+          test: ok(
+            200,
+            captureData(`
+pm.expect(data.status).to.eql("COMPLETED");
+pm.expect(data.taskExecutions).to.have.length(3);
+const gate = data.taskExecutions.find((task) => task.taskDefinition.taskKey === "approval-gate");
+const approved = data.taskExecutions.find((task) => task.taskDefinition.taskKey === "approval-follow-up");
+const rejected = data.taskExecutions.find((task) => task.taskDefinition.taskKey === "approval-rejected-path");
+pm.expect(gate.status).to.eql("COMPLETED");
+pm.expect(gate.attemptCount).to.eql(0);
+pm.expect(gate.result.decision).to.eql("APPROVED");
+pm.expect(gate.result.decisionComment).to.eql("Approved by manual API run");
+pm.expect(approved.status).to.eql("COMPLETED");
+pm.expect(approved.attemptCount).to.eql(1);
+pm.expect(approved.result).to.eql({ message: "approved", sequence: 3 });
+pm.expect(rejected.status).to.eql("SKIPPED");
+pm.expect(rejected.attemptCount).to.eql(0);
+pm.expect(rejected.error.code).to.eql("DEPENDENCY_CONDITION_NOT_MET");
+pm.expect(rejected.completedAt).to.be.a("string");
+const dispatchOutbox = data.outbox.filter((item) => item.eventType === "task.execution.dispatch");
+pm.expect(dispatchOutbox).to.have.length(1);
+pm.expect(dispatchOutbox[0].aggregateId).to.eql(approved.id);
+pm.expect(dispatchOutbox[0].status).to.eql("PUBLISHED");
+`),
+          ),
+        },
+      ),
+      request(
+        'List approved approval requests for execution',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerApprovalExecutionId}}/approvals?status=APPROVED',
+        {
+          status: 200,
+          test: ok(
+            200,
+            captureData(`
+pm.expect(data.total).to.eql(1);
+pm.expect(data.data[0].id).to.eql(pm.collectionVariables.get("workerApprovalRequestId"));
+pm.expect(data.data[0].status).to.eql("APPROVED");
+`),
+          ),
+        },
+      ),
+      request(
+        'Start execution for approval rejection flow',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions',
+        {
+          status: 201,
+          body: { input: { requestId: 'worker-rejection-{{runId}}' } },
+          test: ok(
+            201,
+            captureData(`
+pm.collectionVariables.set("workerRejectedExecutionId", data.id);
+pm.expect(data.status).to.eql("PENDING");
+`),
+          ),
+        },
+      ),
+      request(
+        'Poll approvals for rejection execution',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerRejectedExecutionId}}/approvals?status=PENDING',
+        {
+          status: 200,
+          test: pollApprovalScript({
+            workflowVariable: 'workerApprovalWorkflowId',
+            executionVariable: 'workerRejectedExecutionId',
+            approvalVariable: 'workerRejectedApprovalRequestId',
+            testName: 'Approval request exists for rejection execution',
+          }),
+        },
+      ),
+      request(
+        'Reject pending approval request',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerRejectedExecutionId}}/approvals/{{workerRejectedApprovalRequestId}}/reject',
+        {
+          status: 200,
+          body: { comment: 'Denied by manual API run' },
+          test: ok(
+            200,
+            captureData(`
+pm.expect(data.status).to.eql("REJECTED");
+pm.expect(data.decisionComment).to.eql("Denied by manual API run");
+pm.expect(data.decidedAt).to.be.a("string");
+pm.collectionVariables.set("workerRejectedAt", data.decidedAt);
+`),
+          ),
+        },
+      ),
+      request(
+        'Repeat rejection is idempotent',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerRejectedExecutionId}}/approvals/{{workerRejectedApprovalRequestId}}/reject',
+        {
+          status: 200,
+          test: ok(
+            200,
+            captureData(`
+pm.expect(data.status).to.eql("REJECTED");
+pm.expect(data.decidedAt).to.eql(pm.collectionVariables.get("workerRejectedAt"));
+`),
+          ),
+        },
+      ),
+      request(
+        'Reject conflicting approval after rejection',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerRejectedExecutionId}}/approvals/{{workerRejectedApprovalRequestId}}/approve',
+        {
+          status: 409,
+          test: fail(409),
+        },
+      ),
+      request(
+        'Poll rejected execution until failure branch completes',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerRejectedExecutionId}}',
+        {
+          status: 200,
+          test: pollExecutionScript({
+            workflowVariable: 'workerApprovalWorkflowId',
+            executionVariable: 'workerRejectedExecutionId',
+            expectedStatus: 'FAILED',
+            testName:
+              'Rejected gate fails the workflow after its failure branch settles',
+          }),
+        },
+      ),
+      request(
+        'Verify rejected execution marks gate FAILED and runs failure branch',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerRejectedExecutionId}}',
+        {
+          status: 200,
+          test: ok(
+            200,
+            captureData(`
+pm.expect(data.status).to.eql("FAILED");
+pm.expect(data.taskExecutions).to.have.length(3);
+const gate = data.taskExecutions.find((task) => task.taskDefinition.taskKey === "approval-gate");
+const approved = data.taskExecutions.find((task) => task.taskDefinition.taskKey === "approval-follow-up");
+const rejected = data.taskExecutions.find((task) => task.taskDefinition.taskKey === "approval-rejected-path");
+pm.expect(gate.status).to.eql("FAILED");
+pm.expect(gate.attemptCount).to.eql(0);
+pm.expect(gate.error.code).to.eql("APPROVAL_REJECTED");
+pm.expect(gate.error.retryable).to.eql(false);
+pm.expect(approved.status).to.eql("SKIPPED");
+pm.expect(approved.attemptCount).to.eql(0);
+pm.expect(rejected.status).to.eql("COMPLETED");
+pm.expect(rejected.attemptCount).to.eql(1);
+pm.expect(rejected.result).to.eql({ message: "rejected-path", sequence: 4 });
+const dispatchOutbox = data.outbox.filter((item) => item.eventType === "task.execution.dispatch");
+pm.expect(dispatchOutbox).to.have.length(1);
+pm.expect(dispatchOutbox[0].aggregateId).to.eql(rejected.id);
+pm.expect(dispatchOutbox[0].status).to.eql("PUBLISHED");
+`),
+          ),
+        },
+      ),
+      request(
+        'Start execution for paused cancellation flow',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions',
+        {
+          status: 201,
+          body: { input: { requestId: 'worker-cancel-{{runId}}' } },
+          test: ok(
+            201,
+            captureData(`
+pm.collectionVariables.set("workerCancelExecutionId", data.id);
+pm.expect(data.status).to.eql("PENDING");
+`),
+          ),
+        },
+      ),
+      request(
+        'Poll approvals for cancellation execution',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerCancelExecutionId}}/approvals?status=PENDING',
+        {
+          status: 200,
+          test: pollApprovalScript({
+            workflowVariable: 'workerApprovalWorkflowId',
+            executionVariable: 'workerCancelExecutionId',
+            approvalVariable: 'workerCancelApprovalRequestId',
+            testName: 'Approval request exists for cancellation execution',
+          }),
+        },
+      ),
+      request(
+        'Pause execution waiting for approval',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerCancelExecutionId}}/pause',
+        {
+          status: 200,
+          test: ok(
+            200,
+            captureData('pm.expect(data.status).to.eql("PAUSED");'),
+          ),
+        },
+      ),
+      request(
+        'Cancel paused execution without active tasks',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerCancelExecutionId}}/cancel',
+        {
+          status: 200,
+          test: ok(
+            200,
+            captureData(`
+pm.expect(data.status).to.eql("CANCELLED");
+pm.expect(data.completedAt).to.be.a("string");
+pm.collectionVariables.set("workerCancelCompletedAt", data.completedAt);
+`),
+          ),
+        },
+      ),
+      request(
+        'Repeat cancellation is idempotent',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerCancelExecutionId}}/cancel',
+        {
+          status: 200,
+          test: ok(
+            200,
+            captureData(`
+pm.expect(data.status).to.eql("CANCELLED");
+pm.expect(data.completedAt).to.eql(pm.collectionVariables.get("workerCancelCompletedAt"));
+`),
+          ),
+        },
+      ),
+      request(
+        'Reject late approval after cancellation',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerCancelExecutionId}}/approvals/{{workerCancelApprovalRequestId}}/approve',
+        {
+          status: 409,
+          test: fail(409),
+        },
+      ),
+      request(
+        'Reject resume of a cancelled execution',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerCancelExecutionId}}/resume',
+        {
+          status: 409,
+          test: fail(409),
+        },
+      ),
+      request(
+        'Verify cancelled execution tasks preserve no attempts',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/{{workerCancelExecutionId}}',
+        {
+          status: 200,
+          test: ok(
+            200,
+            captureData(`
+pm.expect(data.status).to.eql("CANCELLED");
+pm.expect(data.taskExecutions).to.have.length(3);
+for (const task of data.taskExecutions) {
+  pm.expect(task.status).to.eql("CANCELLED");
+  pm.expect(task.attemptCount).to.eql(0);
+  pm.expect(task.error.code).to.eql("WORKFLOW_CANCELLED");
+  pm.expect(task.completedAt).to.be.a("string");
+  pm.expect(task.attempts).to.have.length(0);
+}
+const dispatchOutbox = data.outbox.filter((item) => item.eventType === "task.execution.dispatch");
+pm.expect(dispatchOutbox).to.have.length(0);
+const pendingApproval = data.approvalRequests === undefined ? undefined : data.approvalRequests;
+pm.expect(pendingApproval === undefined || pendingApproval.every((item) => item.status === "PENDING")).to.eql(true);
+`),
+          ),
+        },
+      ),
+      request(
+        'Reject malformed execution UUID on pause',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerApprovalWorkflowId}}/executions/not-a-uuid/pause',
+        {
+          status: 400,
+          test: fail(400),
+        },
+      ),
+      request(
+        'Start execution on conditional branching workflow',
+        'POST',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerBranchingWorkflowId}}/executions',
+        {
+          status: 201,
+          body: { input: { requestId: 'worker-branch-{{runId}}' } },
+          test: ok(
+            201,
+            captureData(`
+pm.collectionVariables.set("workerBranchingExecutionId", data.id);
+pm.expect(data.status).to.eql("PENDING");
+pm.expect(data.taskExecutions).to.have.length(5);
+`),
+          ),
+        },
+      ),
+      request(
+        'Poll branching execution until selected branches settle',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerBranchingWorkflowId}}/executions/{{workerBranchingExecutionId}}',
+        {
+          status: 200,
+          test: pollExecutionScript({
+            workflowVariable: 'workerBranchingWorkflowId',
+            executionVariable: 'workerBranchingExecutionId',
+            expectedStatus: 'FAILED',
+            testName:
+              'Scheduler runs failure and always branches, skips success branch, and joins both branches',
+          }),
+        },
+      ),
+      request(
+        'Verify conditional branch outcomes, SKIPPED cascade, and AND join',
+        'GET',
+        '/organizations/{{acmeOrganizationId}}/workflows/{{workerBranchingWorkflowId}}/executions/{{workerBranchingExecutionId}}',
+        {
+          status: 200,
+          test: ok(
+            200,
+            captureData(`
+pm.expect(data.status).to.eql("FAILED");
+pm.expect(data.taskExecutions).to.have.length(5);
+const byKey = (key) => data.taskExecutions.find((task) => task.taskDefinition.taskKey === key);
+const root = byKey("branch-root");
+const success = byKey("branch-success");
+const failure = byKey("branch-failure");
+const always = byKey("branch-always");
+const join = byKey("branch-join");
+pm.expect(root.status).to.eql("FAILED");
+pm.expect(success.status).to.eql("SKIPPED");
+pm.expect(success.attemptCount).to.eql(0);
+pm.expect(success.error.code).to.eql("DEPENDENCY_CONDITION_NOT_MET");
+pm.expect(failure.status).to.eql("COMPLETED");
+pm.expect(failure.attemptCount).to.eql(1);
+pm.expect(failure.result).to.eql({ message: "failure-selected", sequence: 6 });
+pm.expect(always.status).to.eql("COMPLETED");
+pm.expect(always.attemptCount).to.eql(1);
+pm.expect(always.result).to.eql({ message: "always-selected", sequence: 7 });
+pm.expect(join.status).to.eql("COMPLETED");
+pm.expect(join.attemptCount).to.eql(1);
+pm.expect(join.result).to.eql({ message: "join-completed", sequence: 8 });
+pm.expect(Date.parse(join.startedAt)).to.be.at.least(Date.parse(failure.completedAt));
+pm.expect(Date.parse(join.startedAt)).to.be.at.least(Date.parse(always.completedAt));
+const dispatchOutbox = data.outbox.filter((item) => item.eventType === "task.execution.dispatch");
+pm.expect(dispatchOutbox).to.have.length(4);
+pm.expect(dispatchOutbox.every((item) => item.status === "PUBLISHED")).to.eql(true);
+pm.expect(dispatchOutbox.some((item) => item.aggregateId === success.id)).to.eql(false);
+`),
+          ),
+        },
+      ),
+    ]),
+    folder('03 - Organizations and membership', [
       request('Login seeded Owner A', 'POST', '/auth/login', {
         status: 200,
         body: {
@@ -729,7 +1384,7 @@ pm.collectionVariables.set("globexOwnerAMembershipId", ownerA.id);
         test: ok(200),
       }),
     ]),
-    folder('03 - Workflows, tasks, dependencies, publishing and executions', [
+    folder('04 - Workflows, tasks, dependencies, publishing and executions', [
       request(
         'Create workflow and initial DRAFT version',
         'POST',
@@ -1325,7 +1980,7 @@ pm.expect(data.taskExecutions.every((item) => item.status === "BLOCKED" && item.
         },
       ),
     ]),
-    folder('04 - Scheduler and worker execution pipeline', [
+    folder('05 - Scheduler and worker execution pipeline', [
       request(
         'Login seeded Owner A for execution pipeline checks',
         'POST',

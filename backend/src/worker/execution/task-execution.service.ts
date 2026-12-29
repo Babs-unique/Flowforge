@@ -62,6 +62,7 @@ export type TaskClaimResult =
       configuration: Prisma.JsonValue;
     }
   | { claimed: false; reason: 'task-not-claimable' }
+  | { claimed: false; reason: 'workflow-paused' }
   | {
       claimed: false;
       reason: 'unsupported-handler';
@@ -101,6 +102,7 @@ interface ClaimableTaskRow {
 
 interface FailurePersistenceOutcome {
   persisted: boolean;
+  cancelled?: boolean;
   retryScheduled: boolean;
   retryExhausted: boolean;
   workflowExecutionId?: string;
@@ -151,6 +153,30 @@ export class TaskExecutionService {
     // fencing generation is advanced atomically in PostgreSQL on takeover.
     try {
       return await this.prisma.$transaction(async (transaction) => {
+        // Lock the workflow execution before the task row, matching scheduler,
+        // pause, resume, and cancellation lock order. This prevents a claim
+        // from racing past a pause/cancel transition that is committing.
+        const workflowLocks = await transaction.$queryRaw<
+          Array<{ id: string; status: WorkflowExecutionStatus }>
+        >`
+          SELECT we."id" AS "id", we."status"::text AS "status"
+          FROM "WorkflowExecution" we
+          INNER JOIN "TaskExecution" te
+            ON te."workflowExecutionId" = we."id"
+          WHERE te."id" = ${taskExecutionId}::uuid
+          FOR UPDATE OF we
+        `;
+        const workflowLock = workflowLocks[0];
+        if (!workflowLock) {
+          return { claimed: false, reason: 'task-not-claimable' };
+        }
+        if (workflowLock.status === WorkflowExecutionStatus.PAUSED) {
+          return { claimed: false, reason: 'workflow-paused' };
+        }
+        if (workflowLock.status !== WorkflowExecutionStatus.RUNNING) {
+          return { claimed: false, reason: 'task-not-claimable' };
+        }
+
         const rows = await transaction.$queryRaw<ClaimableTaskRow[]>`
           SELECT
             te."id" AS "id",
@@ -713,13 +739,18 @@ export class TaskExecutionService {
           };
         }
 
+        const cancellationRequested =
+          task.workflowExecution.status === WorkflowExecutionStatus.CANCELLING ||
+          task.workflowExecution.status === WorkflowExecutionStatus.CANCELLED;
         const attemptsExhausted = !hasRetryAttemptRemaining(
           task,
           attempt.attemptNumber,
         );
         const retryScheduled =
           classification.retryable &&
-          task.workflowExecution.status === WorkflowExecutionStatus.RUNNING &&
+          !cancellationRequested &&
+          (task.workflowExecution.status === WorkflowExecutionStatus.RUNNING ||
+            task.workflowExecution.status === WorkflowExecutionStatus.PAUSED) &&
           !attemptsExhausted;
         const delayMs = retryScheduled
           ? calculateRetryDelayMs(task, attempt.attemptNumber)
@@ -735,6 +766,13 @@ export class TaskExecutionService {
           ...(retryExhausted ? { retryExhausted: true } : {}),
         });
         const persistedError = toPrismaJsonObject(persistedFailure);
+        const cancelledError = {
+          name: 'WorkflowCancelledError',
+          message: 'Workflow execution was cancelled',
+          category: 'timeout',
+          retryable: false,
+          code: 'WORKFLOW_CANCELLED',
+        } as Prisma.InputJsonObject;
 
         const taskUpdate = await transaction.taskExecution.updateMany({
           where: {
@@ -751,10 +789,12 @@ export class TaskExecutionService {
             },
           },
           data: {
-            status: retryScheduled
-              ? TaskExecutionStatus.RETRY_WAIT
-              : TaskExecutionStatus.FAILED,
-            error: persistedError,
+            status: cancellationRequested
+              ? TaskExecutionStatus.CANCELLED
+              : retryScheduled
+                ? TaskExecutionStatus.RETRY_WAIT
+                : TaskExecutionStatus.FAILED,
+            error: cancellationRequested ? cancelledError : persistedError,
             nextRetryAt,
             completedAt: retryScheduled ? null : failedAt,
           },
@@ -801,8 +841,10 @@ export class TaskExecutionService {
             status: TaskAttemptStatus.RUNNING,
           },
           data: {
-            status: TaskAttemptStatus.FAILED,
-            error: persistedError,
+            status: cancellationRequested
+              ? TaskAttemptStatus.CANCELLED
+              : TaskAttemptStatus.FAILED,
+            error: cancellationRequested ? cancelledError : persistedError,
             completedAt: failedAt,
           },
         });
@@ -812,6 +854,7 @@ export class TaskExecutionService {
 
         return {
           persisted: true,
+          cancelled: cancellationRequested,
           retryScheduled,
           retryExhausted,
           workflowExecutionId: task.workflowExecutionId,
@@ -846,7 +889,18 @@ export class TaskExecutionService {
       );
       return false;
     }
-    if (outcome.retryScheduled) {
+    if (outcome.cancelled) {
+      this.logger.warn(
+        JSON.stringify({
+          event: 'task.cancelled.during_failure',
+          workflowExecutionId: outcome.workflowExecutionId,
+          taskExecutionId,
+          attemptId: attempt.id,
+          attemptNumber: outcome.attemptNumber,
+          workerId,
+        }),
+      );
+    } else if (outcome.retryScheduled) {
       this.logger.warn(
         JSON.stringify({
           event: 'task.retry.scheduled',
@@ -894,6 +948,109 @@ export class TaskExecutionService {
       );
     }
     return true;
+  }
+
+  async isCancellationRequested(workflowExecutionId: string): Promise<boolean> {
+    const execution = await this.prisma.workflowExecution.findUnique({
+      where: { id: workflowExecutionId },
+      select: { status: true },
+    });
+    return (
+      execution?.status === WorkflowExecutionStatus.CANCELLING ||
+      execution?.status === WorkflowExecutionStatus.CANCELLED
+    );
+  }
+
+  async cancelRunning(
+    taskExecutionId: string,
+    attempt: TaskAttemptReference,
+    workerId: string,
+  ): Promise<boolean> {
+    if (!hasLeaseOwnership(attempt)) {
+      this.logOwnershipLost(
+        taskExecutionId,
+        attempt,
+        workerId,
+        'missing-fencing-credentials',
+        'cancel',
+      );
+      return false;
+    }
+    const cancelledError = {
+      name: 'WorkflowCancelledError',
+      message: 'Workflow execution cancellation was requested',
+      category: 'timeout',
+      retryable: false,
+      code: 'WORKFLOW_CANCELLED',
+    } as Prisma.InputJsonObject;
+    try {
+      return await this.prisma.$transaction(async (transaction) => {
+        const cancelledAt = await databaseTimestamp(transaction);
+        const taskUpdate = await transaction.taskExecution.updateMany({
+          where: {
+            id: taskExecutionId,
+            status: TaskExecutionStatus.RUNNING,
+            attemptCount: attempt.attemptNumber,
+            workflowExecution: {
+              is: {
+                status: {
+                  in: [
+                    WorkflowExecutionStatus.CANCELLING,
+                    WorkflowExecutionStatus.CANCELLED,
+                  ],
+                },
+              },
+            },
+            lease: {
+              is: {
+                workerId,
+                leaseToken: attempt.leaseToken,
+                fencingToken: attempt.fencingToken,
+                expiresAt: { gt: cancelledAt },
+              },
+            },
+          },
+          data: {
+            status: TaskExecutionStatus.CANCELLED,
+            error: cancelledError,
+            nextRetryAt: null,
+            completedAt: cancelledAt,
+          },
+        });
+        if (taskUpdate.count !== 1) return false;
+
+        const attemptUpdate = await transaction.taskAttempt.updateMany({
+          where: {
+            id: attempt.id,
+            taskExecutionId,
+            attemptNumber: attempt.attemptNumber,
+            workerId,
+            status: TaskAttemptStatus.RUNNING,
+          },
+          data: {
+            status: TaskAttemptStatus.CANCELLED,
+            error: cancelledError,
+            completedAt: cancelledAt,
+          },
+        });
+        if (attemptUpdate.count !== 1) {
+          throw new TaskLifecycleWriteConflictError();
+        }
+        return true;
+      });
+    } catch (error) {
+      if (error instanceof TaskLifecycleWriteConflictError) {
+        this.logOwnershipLost(
+          taskExecutionId,
+          attempt,
+          workerId,
+          'attempt-no-longer-running',
+          'cancel',
+        );
+        return false;
+      }
+      throw error;
+    }
   }
 
   private logOwnershipLost(

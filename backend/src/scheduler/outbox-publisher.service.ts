@@ -8,9 +8,15 @@ import {
   toSafeErrorMessage,
   toSafeErrorName,
 } from '../common/sanitization.js';
-import { OutboxStatus, Prisma } from '../generated/prisma/client.js';
+import {
+  OutboxStatus,
+  Prisma,
+  TaskExecutionStatus,
+  WorkflowExecutionStatus,
+} from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
+  PAUSED_OUTBOX_DEFER_REASON,
   TASK_EXECUTION_JOB,
   TASK_EXECUTION_QUEUE,
 } from './scheduler.constants.js';
@@ -141,6 +147,86 @@ export class OutboxPublisherService {
     let published = 0;
     let failed = 0;
     for (const candidate of candidates) {
+      const payload = candidate.payload as Prisma.JsonObject;
+      const taskExecutionId =
+        typeof payload.taskExecutionId === 'string'
+          ? payload.taskExecutionId
+          : undefined;
+
+      // Pause and cancellation are execution control states. Do not publish
+      // task dispatches while an execution is paused; leave the outbox row
+      // pending so resume can publish it. For terminal/cancelled tasks mark a
+      // stale pending row cancelled instead of queueing useless work.
+      const taskLookup = (
+        this.prisma as unknown as {
+          taskExecution?: {
+            findUnique?: (args: unknown) => Promise<{
+              status: TaskExecutionStatus;
+              workflowExecution: { status: WorkflowExecutionStatus };
+            } | null>;
+          };
+        }
+      ).taskExecution;
+      if (taskExecutionId && typeof taskLookup?.findUnique === 'function') {
+        const task = await taskLookup.findUnique({
+          where: { id: taskExecutionId },
+          select: {
+            status: true,
+            workflowExecution: { select: { status: true } },
+          },
+        });
+        if (
+          task &&
+          task.status === TaskExecutionStatus.QUEUED &&
+          task.workflowExecution.status === WorkflowExecutionStatus.PAUSED
+        ) {
+          // Keep the durable outbox row, but move it out of the due window so
+          // many paused executions cannot starve other dispatchable records in
+          // the bounded batch query. Resume clears this marker immediately.
+          if (
+            candidate.status === OutboxStatus.PENDING ||
+            candidate.status === OutboxStatus.FAILED
+          ) {
+            await this.prisma.outbox.updateMany({
+              where: {
+                id: candidate.id,
+                status: candidate.status,
+              },
+              data: {
+                nextAttemptAt: new Date(now.getTime() + MAX_RETRY_DELAY_MS),
+                lockedAt: null,
+                lastError: PAUSED_OUTBOX_DEFER_REASON,
+              },
+            });
+          }
+          continue;
+        }
+        const dispatchable =
+          task !== null &&
+          task.status === TaskExecutionStatus.QUEUED &&
+          task.workflowExecution.status === WorkflowExecutionStatus.RUNNING;
+        if (!dispatchable) {
+          if (
+            candidate.status === OutboxStatus.PENDING ||
+            candidate.status === OutboxStatus.FAILED
+          ) {
+            await this.prisma.outbox.updateMany({
+              where: {
+                id: candidate.id,
+                status: candidate.status,
+              },
+              data: {
+                status: OutboxStatus.CANCELLED,
+                nextAttemptAt: null,
+                lockedAt: null,
+                lastError: 'Task execution is no longer dispatchable',
+              },
+            });
+          }
+          continue;
+        }
+      }
+
       const claimAt = new Date();
       const claimStaleBefore = new Date(
         claimAt.getTime() - OUTBOX_LOCK_TIMEOUT_MS,
@@ -170,12 +256,6 @@ export class OutboxPublisherService {
       });
       if (claim.count !== 1) continue;
       const claimedAttempt = candidate.attempts + 1;
-
-      const payload = candidate.payload as Prisma.JsonObject;
-      const taskExecutionId =
-        typeof payload.taskExecutionId === 'string'
-          ? payload.taskExecutionId
-          : undefined;
 
       try {
         if (!taskExecutionId) {

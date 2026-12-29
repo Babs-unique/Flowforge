@@ -104,7 +104,12 @@ export class SchedulerLoopService {
   private async dispatchRunningExecutions(): Promise<void> {
     let executions = await this.prisma.workflowExecution.findMany({
       where: {
-        status: WorkflowExecutionStatus.RUNNING,
+        status: {
+          in: [
+            WorkflowExecutionStatus.RUNNING,
+            WorkflowExecutionStatus.CANCELLING,
+          ],
+        },
         ...(this.runningCursor ? { id: { gt: this.runningCursor } } : {}),
       },
       orderBy: { id: 'asc' },
@@ -114,7 +119,14 @@ export class SchedulerLoopService {
     if (this.runningCursor && executions.length === 0) {
       this.runningCursor = undefined;
       executions = await this.prisma.workflowExecution.findMany({
-        where: { status: WorkflowExecutionStatus.RUNNING },
+        where: {
+          status: {
+            in: [
+              WorkflowExecutionStatus.RUNNING,
+              WorkflowExecutionStatus.CANCELLING,
+            ],
+          },
+        },
         orderBy: { id: 'asc' },
         take: this.batchSize,
         select: { id: true },

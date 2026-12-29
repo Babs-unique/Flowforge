@@ -12,6 +12,14 @@ export interface TaskHandlerContext {
    * side effects require downstream idempotency support.
    */
   idempotencyKey: string;
+  /**
+   * Cooperative cancellation checkpoints. Long-running handlers should call
+   * these between side-effect-safe units of work. A handler that never checks
+   * them (or ignores the signal) is non-interruptible and will finish before
+   * cancellation can complete.
+   */
+  isCancellationRequested(): Promise<boolean>;
+  throwIfCancellationRequested(): Promise<void>;
 }
 
 export interface TaskHandler<TConfiguration = unknown, TResult = unknown> {

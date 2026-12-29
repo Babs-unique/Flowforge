@@ -385,6 +385,126 @@ async function main() {
     tasks: { v1: workerDependencyFixture.tasks },
   };
 
+  const workerApprovalWorkflow = await ensureWorkflow(
+    orgA.id,
+    'Worker Approval Verification',
+    'Published approval gate with SUCCESS and FAILURE branches for pause, resume, cancel, and approval decisions.',
+  );
+  const workerApprovalFixture = await ensurePublishedFixture({
+    workflow: workerApprovalWorkflow,
+    organizationId: orgA.id,
+    publishedAt: new Date('2026-04-18T09:00:00.000Z'),
+    specs: [
+      {
+        taskKey: 'approval-gate',
+        name: 'Approval Gate',
+        description:
+          'Waits for an OWNER or ADMIN approval decision without holding a worker lease.',
+        handlerKey: 'approval.gate',
+        configuration: {},
+        timeoutSeconds: 30,
+        maxAttempts: 1,
+      },
+      {
+        taskKey: 'approval-follow-up',
+        name: 'Approval Follow-up',
+        description: 'Runs only when the approval gate is approved.',
+        handlerKey: 'example.echo',
+        configuration: { message: 'approved', sequence: 3 },
+        timeoutSeconds: 30,
+        maxAttempts: 1,
+      },
+      {
+        taskKey: 'approval-rejected-path',
+        name: 'Approval Rejected Path',
+        description: 'Runs when the approval gate is rejected.',
+        handlerKey: 'example.echo',
+        configuration: { message: 'rejected-path', sequence: 4 },
+        timeoutSeconds: 30,
+        maxAttempts: 1,
+      },
+    ],
+    dependencies: [
+      ['approval-gate', 'approval-follow-up', 'SUCCESS'],
+      ['approval-gate', 'approval-rejected-path', 'FAILURE'],
+    ],
+  });
+  workflowData.workerApprovalVerification = {
+    workflow: workerApprovalWorkflow,
+    versions: { v1: workerApprovalFixture.version },
+    tasks: { v1: workerApprovalFixture.tasks },
+  };
+
+  const workerBranchingWorkflow = await ensureWorkflow(
+    orgA.id,
+    'Worker Branching Verification',
+    'Published conditional branches verifying FAILURE, ALWAYS, SKIPPED, and AND join semantics.',
+  );
+  const workerBranchingFixture = await ensurePublishedFixture({
+    workflow: workerBranchingWorkflow,
+    organizationId: orgA.id,
+    publishedAt: new Date('2026-04-19T09:00:00.000Z'),
+    specs: [
+      {
+        taskKey: 'branch-root',
+        name: 'Branch Root',
+        description: 'Fails terminally so failure and always branches are selected.',
+        handlerKey: 'example.fail',
+        configuration: { expect: 'failure' },
+        timeoutSeconds: 30,
+        maxAttempts: 1,
+      },
+      {
+        taskKey: 'branch-success',
+        name: 'Branch Success',
+        description: 'SUCCESS branch skipped when the root fails.',
+        handlerKey: 'example.echo',
+        configuration: { message: 'success-skipped', sequence: 5 },
+        timeoutSeconds: 30,
+        maxAttempts: 1,
+      },
+      {
+        taskKey: 'branch-failure',
+        name: 'Branch Failure',
+        description: 'FAILURE branch selected when the root fails.',
+        handlerKey: 'example.echo',
+        configuration: { message: 'failure-selected', sequence: 6 },
+        timeoutSeconds: 30,
+        maxAttempts: 1,
+      },
+      {
+        taskKey: 'branch-always',
+        name: 'Branch Always',
+        description: 'ALWAYS branch selected after any terminal predecessor outcome.',
+        handlerKey: 'example.echo',
+        configuration: { message: 'always-selected', sequence: 7 },
+        timeoutSeconds: 30,
+        maxAttempts: 1,
+      },
+      {
+        taskKey: 'branch-join',
+        name: 'Branch Join',
+        description: 'AND join that runs only after both selected branches complete.',
+        handlerKey: 'example.echo',
+        configuration: { message: 'join-completed', sequence: 8 },
+        timeoutSeconds: 30,
+        maxAttempts: 1,
+      },
+    ],
+    dependencies: [
+      ['branch-root', 'branch-success', 'SUCCESS'],
+      ['branch-root', 'branch-failure', 'FAILURE'],
+      ['branch-root', 'branch-always', 'ALWAYS'],
+      ['branch-failure', 'branch-join', 'SUCCESS'],
+      ['branch-always', 'branch-join', 'SUCCESS'],
+    ],
+  });
+  workflowData.workerBranchingVerification = {
+    workflow: workerBranchingWorkflow,
+    versions: { v1: workerBranchingFixture.version },
+    tasks: { v1: workerBranchingFixture.tasks },
+  };
+
   const output = {
     password: PASSWORD,
     users: {
@@ -433,6 +553,10 @@ async function main() {
     workerFailureV1Id: workerFailureFixture.version.id,
     workerDependencyWorkflowId: workerDependencyWorkflow.id,
     workerDependencyV1Id: workerDependencyFixture.version.id,
+    workerApprovalWorkflowId: workerApprovalWorkflow.id,
+    workerApprovalV1Id: workerApprovalFixture.version.id,
+    workerBranchingWorkflowId: workerBranchingWorkflow.id,
+    workerBranchingV1Id: workerBranchingFixture.version.id,
   }).map(([key, value]) => ({
     key,
     value,
@@ -546,18 +670,25 @@ async function ensurePublishedFixture({
     });
     const dependencyRows = await prisma.taskDependency.findMany({
       where: { workflowVersionId: version.id },
-      select: { predecessorTaskId: true, dependentTaskId: true },
+      select: {
+        predecessorTaskId: true,
+        dependentTaskId: true,
+        condition: true,
+      },
     });
     const tasksByKey = new Map(tasks.map((task) => [task.taskKey, task]));
     const keysById = new Map(tasks.map((task) => [task.id, task.taskKey]));
     const existingDependencies = dependencyRows
       .map(
         (row) =>
-          `${keysById.get(row.predecessorTaskId)}->${keysById.get(row.dependentTaskId)}`,
+          `${keysById.get(row.predecessorTaskId)}->${keysById.get(row.dependentTaskId)}:${row.condition}`,
       )
       .sort();
     const expectedDependencies = dependencies
-      .map(([predecessor, dependent]) => `${predecessor}->${dependent}`)
+      .map(
+        ([predecessor, dependent, condition = DependencyCondition.SUCCESS]) =>
+          `${predecessor}->${dependent}:${condition}`,
+      )
       .sort();
     const matches =
       tasks.length === specs.length &&
@@ -640,12 +771,14 @@ async function ensureTasks(version, specs, dependencies = []) {
   const byKey = new Map(created.map((task) => [task.taskKey, task]));
   if (dependencies.length > 0) {
     await prisma.taskDependency.createMany({
-      data: dependencies.map(([predecessor, dependent]) => ({
-        workflowVersionId: version.id,
-        predecessorTaskId: byKey.get(predecessor).id,
-        dependentTaskId: byKey.get(dependent).id,
-        condition: DependencyCondition.SUCCESS,
-      })),
+      data: dependencies.map(
+        ([predecessor, dependent, condition = DependencyCondition.SUCCESS]) => ({
+          workflowVersionId: version.id,
+          predecessorTaskId: byKey.get(predecessor).id,
+          dependentTaskId: byKey.get(dependent).id,
+          condition,
+        }),
+      ),
     });
   }
   return created;

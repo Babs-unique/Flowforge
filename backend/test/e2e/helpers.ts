@@ -43,6 +43,13 @@ export async function createE2eContext(): Promise<E2eContext> {
   };
 }
 
+function trustedOrigin(): string {
+  return (process.env.CORS_ORIGINS ?? 'http://localhost:3030')
+    .split(',')[0]!
+    .trim()
+    .replace(/\/$/, '');
+}
+
 export interface RegisteredUser {
   id: string;
   email: string;
@@ -55,6 +62,7 @@ export async function registerUser(
   seed: string,
 ): Promise<RegisteredUser> {
   const agent = request.agent(app.getHttpServer());
+  agent.set('Origin', trustedOrigin());
   const password = 'TestPassword123!';
   const email = `${seed}-${Date.now()}-${Math.random().toString(36).slice(2)}@example.test`;
   const response = await agent
@@ -76,6 +84,7 @@ export async function loginUser(
   password: string,
 ) {
   const agent = request.agent(app.getHttpServer());
+  agent.set('Origin', trustedOrigin());
   await agent.post('/auth/login').send({ email, password }).expect(200);
   return agent;
 }

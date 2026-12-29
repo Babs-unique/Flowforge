@@ -39,7 +39,12 @@ describe('SchedulerLoopService', () => {
     );
     expect(prisma.workflowExecution.findMany).toHaveBeenNthCalledWith(2, {
       where: {
-        status: WorkflowExecutionStatus.RUNNING,
+        status: {
+          in: [
+            WorkflowExecutionStatus.RUNNING,
+            WorkflowExecutionStatus.CANCELLING,
+          ],
+        },
       },
       orderBy: { id: 'asc' },
       take: 100,

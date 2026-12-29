@@ -1,6 +1,5 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import {
-  DependencyCondition,
   Prisma,
   TaskAttemptStatus,
   TaskExecutionStatus,
@@ -8,6 +7,8 @@ import {
 } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { DependencyService } from '../dependency/dependency.service.js';
+import { evaluateDependencySet } from '../dependency/dependency-evaluator.js';
+import { APPROVAL_GATE_HANDLER_KEY } from '../approvals/approval.constants.js';
 import {
   calculateRetryDelayMs,
   hasRetryAttemptRemaining,
@@ -149,12 +150,31 @@ export class SchedulerService {
           return current?.status ?? null;
         }
 
-        let status = await this.aggregateExecutionStatusInTransaction(
-          transaction,
-          workflowExecutionId,
-          lockedExecution.status,
-        );
-        if (status !== WorkflowExecutionStatus.RUNNING) return status;
+        let status: WorkflowExecutionStatus | null = lockedExecution.status;
+        if (status === WorkflowExecutionStatus.PAUSED) {
+          return status;
+        }
+        if (status === WorkflowExecutionStatus.CANCELLED) {
+          return status;
+        }
+
+        if (status === WorkflowExecutionStatus.CANCELLING) {
+          await this.recoverExpiredLeasesInTransaction(
+            transaction,
+            workflowExecutionId,
+            logs,
+            { cancelling: true },
+          );
+          status = await this.finalizeCancellationInTransaction(
+            transaction,
+            workflowExecutionId,
+          );
+          return status;
+        }
+
+        if (status !== WorkflowExecutionStatus.RUNNING) {
+          return status;
+        }
 
         // Expired running leases are retired as timed-out attempts and then
         // enter the same retry/backoff policy as handler failures. A task that
@@ -170,16 +190,8 @@ export class SchedulerService {
           logs,
         );
 
-        // Recovery can exhaust the last attempt and terminally fail the
-        // workflow. Aggregate before releasing or dispatching work so no new
-        // task is queued after a permanent failure.
-        status = await this.aggregateExecutionStatusInTransaction(
-          transaction,
-          workflowExecutionId,
-          lockedExecution.status,
-        );
-        if (status !== WorkflowExecutionStatus.RUNNING) return status;
-
+        // Resolve conditional branches before aggregation so failure/always
+        // branches can become runnable while the workflow still stays RUNNING.
         await this.releaseReadyDependents(transaction, workflowExecutionId);
         await this.dispatchReadyTasksInTransaction(
           transaction,
@@ -203,6 +215,7 @@ export class SchedulerService {
     transaction: Prisma.TransactionClient,
     workflowExecutionId: string,
     logs?: SchedulerLogPayload[],
+    options: { cancelling?: boolean } = {},
   ): Promise<number> {
     const expiredTasks = await transaction.$queryRaw<ExpiredLeaseTaskRow[]>`
       SELECT
@@ -228,6 +241,68 @@ export class SchedulerService {
     let recovered = 0;
     for (const task of expiredTasks) {
       const recoveredAt = task.recoveredAt;
+      if (options.cancelling) {
+        const timeoutError = leaseExpiredFailure(task.leaseWorkerId, {
+          attempt: task.attemptCount,
+          maxAttempts: task.maxAttempts,
+        });
+        const cancelledError = {
+          name: 'WorkflowCancelledError',
+          message: 'Workflow execution was cancelled',
+          category: 'timeout',
+          retryable: false,
+          code: 'WORKFLOW_CANCELLED',
+        } as Prisma.InputJsonObject;
+        const attemptUpdate = await transaction.taskAttempt.updateMany({
+          where: {
+            taskExecutionId: task.id,
+            attemptNumber: task.attemptCount,
+            status: TaskAttemptStatus.RUNNING,
+          },
+          data: {
+            status: TaskAttemptStatus.TIMED_OUT,
+            completedAt: recoveredAt,
+            error: toPrismaJsonObject(timeoutError),
+          },
+        });
+        if (attemptUpdate.count !== 1) {
+          throw new Error(
+            `Expired task execution ${task.id} has no matching running attempt`,
+          );
+        }
+        const transitioned = await transaction.taskExecution.updateMany({
+          where: {
+            id: task.id,
+            status: TaskExecutionStatus.RUNNING,
+            attemptCount: task.attemptCount,
+          },
+          data: {
+            status: TaskExecutionStatus.CANCELLED,
+            error: cancelledError,
+            nextRetryAt: null,
+            completedAt: recoveredAt,
+          },
+        });
+        if (transitioned.count !== 1) {
+          throw new Error(
+            `Expired task execution ${task.id} changed during cancellation recovery`,
+          );
+        }
+        logs?.push({
+          event: 'task.attempt.timed_out',
+          source: 'cancellation_recovery',
+          workflowExecutionId,
+          taskExecutionId: task.id,
+          attemptNumber: task.attemptCount,
+          maxAttempts: task.maxAttempts,
+          workerId: task.leaseWorkerId,
+          recoveredAt: recoveredAt.toISOString(),
+          cancelled: true,
+        });
+        recovered += 1;
+        continue;
+      }
+
       const retryScheduled = hasRetryAttemptRemaining(task, task.attemptCount);
       const delayMs = retryScheduled
         ? calculateRetryDelayMs(task, task.attemptCount)
@@ -391,22 +466,149 @@ export class SchedulerService {
     transaction: Prisma.TransactionClient,
     workflowExecutionId: string,
   ): Promise<void> {
-    // A completed predecessor makes its successors eligible; each
-    // BLOCKED -> READY transition rechecks all dependencies transactionally.
-    const blockedTasks = await transaction.taskExecution.findMany({
+    // A terminal predecessor makes its successors eligible; each
+    // BLOCKED -> READY/WAITING_APPROVAL/SKIPPED transition rechecks all
+    // dependencies transactionally. Loop so skipped branches cascade in the
+    // same locked transaction.
+    const supportsDetailedEvaluation =
+      typeof this.dependencies.evaluateTaskDependencies === 'function';
+    for (let pass = 0; pass < 1000; pass += 1) {
+      const blockedTasks = await transaction.taskExecution.findMany({
+        where: {
+          workflowExecutionId,
+          status: TaskExecutionStatus.BLOCKED,
+          workflowExecution: {
+            is: { status: WorkflowExecutionStatus.RUNNING },
+          },
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true },
+      });
+      if (blockedTasks.length === 0) return;
+
+      let changed = false;
+      for (const task of blockedTasks) {
+        if (supportsDetailedEvaluation) {
+          const result = await this.dependencies.evaluateTaskDependencies(
+            task.id,
+            transaction,
+          );
+          if (
+            result === 'ready' ||
+            result === 'waiting-approval' ||
+            result === 'skipped'
+          ) {
+            changed = true;
+          }
+        } else {
+          await this.dependencies.evaluateTaskReadiness(task.id, transaction);
+        }
+      }
+      if (!supportsDetailedEvaluation || !changed) return;
+    }
+  }
+
+  private async finalizeCancellationInTransaction(
+    transaction: Prisma.TransactionClient,
+    workflowExecutionId: string,
+  ): Promise<WorkflowExecutionStatus> {
+    // A worker can race a failure/retry transition with the initial cancel
+    // transaction. Re-sweep any non-active task that is still not terminal so
+    // cancellation can never finalize while a retry-wait or blocked task is
+    // left behind, and cancel any dispatch outbox rows that race in too.
+    const lingeringTasks = await transaction.taskExecution.findMany({
       where: {
         workflowExecutionId,
-        status: TaskExecutionStatus.BLOCKED,
-        workflowExecution: {
-          is: { status: WorkflowExecutionStatus.RUNNING },
+        status: {
+          in: [
+            TaskExecutionStatus.BLOCKED,
+            TaskExecutionStatus.READY,
+            TaskExecutionStatus.QUEUED,
+            TaskExecutionStatus.RETRY_WAIT,
+            TaskExecutionStatus.WAITING_APPROVAL,
+          ],
         },
       },
-      orderBy: { createdAt: 'asc' },
       select: { id: true },
     });
-    for (const task of blockedTasks) {
-      await this.dependencies.evaluateTaskReadiness(task.id, transaction);
+    const lingeringTaskIds = lingeringTasks.map((task) => task.id);
+    if (lingeringTaskIds.length > 0) {
+      await transaction.taskExecution.updateMany({
+        where: {
+          workflowExecutionId,
+          id: { in: lingeringTaskIds },
+          status: {
+            in: [
+              TaskExecutionStatus.BLOCKED,
+              TaskExecutionStatus.READY,
+              TaskExecutionStatus.QUEUED,
+              TaskExecutionStatus.RETRY_WAIT,
+              TaskExecutionStatus.WAITING_APPROVAL,
+            ],
+          },
+        },
+        data: {
+          status: TaskExecutionStatus.CANCELLED,
+          error: {
+            name: 'WorkflowCancelledError',
+            message: 'Workflow execution was cancelled',
+            category: 'timeout',
+            retryable: false,
+            code: 'WORKFLOW_CANCELLED',
+          } as Prisma.InputJsonObject,
+          nextRetryAt: null,
+          completedAt: new Date(),
+        },
+      });
+      await transaction.outbox.updateMany({
+        where: {
+          eventType: 'task.execution.dispatch',
+          aggregateType: 'TaskExecution',
+          aggregateId: { in: lingeringTaskIds },
+          status: {
+            in: [
+              'PENDING',
+              'FAILED',
+              'PROCESSING',
+            ],
+          },
+        },
+        data: {
+          status: 'CANCELLED',
+          lockedAt: null,
+          nextAttemptAt: null,
+          lastError: 'Workflow execution cancelled',
+        },
+      });
     }
+
+    const activeTasks = await transaction.taskExecution.count({
+      where: {
+        workflowExecutionId,
+        status: TaskExecutionStatus.RUNNING,
+      },
+    });
+    if (activeTasks > 0) {
+      return WorkflowExecutionStatus.CANCELLING;
+    }
+    const update = await transaction.workflowExecution.updateMany({
+      where: {
+        id: workflowExecutionId,
+        status: WorkflowExecutionStatus.CANCELLING,
+      },
+      data: {
+        status: WorkflowExecutionStatus.CANCELLED,
+        completedAt: new Date(),
+      },
+    });
+    if (update.count === 1) {
+      return WorkflowExecutionStatus.CANCELLED;
+    }
+    const current = await transaction.workflowExecution.findUnique({
+      where: { id: workflowExecutionId },
+      select: { status: true },
+    });
+    return current?.status ?? WorkflowExecutionStatus.CANCELLED;
   }
 
   async aggregateExecutionStatus(
@@ -442,15 +644,29 @@ export class SchedulerService {
       where: { workflowExecutionId },
       select: { status: true },
     });
+    const terminalStatuses = new Set<TaskExecutionStatus>([
+      TaskExecutionStatus.COMPLETED,
+      TaskExecutionStatus.FAILED,
+      TaskExecutionStatus.SKIPPED,
+      TaskExecutionStatus.CANCELLED,
+    ]);
+    if (
+      taskExecutions.length > 0 &&
+      !taskExecutions.every((task) => terminalStatuses.has(task.status))
+    ) {
+      return WorkflowExecutionStatus.RUNNING;
+    }
     const terminalStatus = taskExecutions.some(
       (task) => task.status === TaskExecutionStatus.FAILED,
     )
       ? WorkflowExecutionStatus.FAILED
       : taskExecutions.every(
-            (task) => task.status === TaskExecutionStatus.COMPLETED,
+            (task) =>
+              task.status === TaskExecutionStatus.COMPLETED ||
+              task.status === TaskExecutionStatus.SKIPPED,
           )
         ? WorkflowExecutionStatus.COMPLETED
-        : null;
+        : WorkflowExecutionStatus.FAILED;
 
     if (!terminalStatus) return WorkflowExecutionStatus.RUNNING;
 
@@ -518,6 +734,7 @@ export class SchedulerService {
           taskDefinitions: {
             select: {
               id: true,
+              handlerKey: true,
               maxAttempts: true,
               retryInitialDelaySeconds: true,
               retryMaxDelaySeconds: true,
@@ -538,8 +755,14 @@ export class SchedulerService {
       const dependentTaskIds = new Set(
         dependencies.map((dependency) => dependency.dependentTaskId),
       );
-      const rootTaskIds = version.taskDefinitions
-        .filter((task) => !dependentTaskIds.has(task.id))
+      const rootTasks = version.taskDefinitions.filter(
+        (task) => !dependentTaskIds.has(task.id),
+      );
+      const approvalRootTaskIds = rootTasks
+        .filter((task) => task.handlerKey === APPROVAL_GATE_HANDLER_KEY)
+        .map((task) => task.id);
+      const rootTaskIds = rootTasks
+        .filter((task) => task.handlerKey !== APPROVAL_GATE_HANDLER_KEY)
         .map((task) => task.id);
 
       if (version.taskDefinitions.length > 0) {
@@ -548,9 +771,7 @@ export class SchedulerService {
             workflowExecutionId: execution.id,
             workflowVersionId: version.id,
             taskDefinitionId: task.id,
-            status: dependentTaskIds.has(task.id)
-              ? TaskExecutionStatus.BLOCKED
-              : TaskExecutionStatus.READY,
+            status: TaskExecutionStatus.BLOCKED,
             maxAttempts: task.maxAttempts,
             retryInitialDelaySeconds: task.retryInitialDelaySeconds,
             retryMaxDelaySeconds: task.retryMaxDelaySeconds,
@@ -571,6 +792,35 @@ export class SchedulerService {
           },
           data: { status: TaskExecutionStatus.READY },
         });
+      }
+
+      if (approvalRootTaskIds.length > 0) {
+        await transaction.taskExecution.updateMany({
+          where: {
+            workflowExecutionId: execution.id,
+            workflowVersionId: version.id,
+            taskDefinitionId: { in: approvalRootTaskIds },
+            status: TaskExecutionStatus.BLOCKED,
+          },
+          data: { status: TaskExecutionStatus.WAITING_APPROVAL },
+        });
+        const gateExecutions = await transaction.taskExecution.findMany({
+          where: {
+            workflowExecutionId: execution.id,
+            workflowVersionId: version.id,
+            taskDefinitionId: { in: approvalRootTaskIds },
+          },
+          select: { id: true },
+        });
+        if (gateExecutions.length > 0) {
+          await transaction.approvalRequest.createMany({
+            data: gateExecutions.map((gate) => ({
+              workflowExecutionId: execution.id,
+              taskExecutionId: gate.id,
+            })),
+            skipDuplicates: true,
+          });
+        }
       }
 
       return true;
@@ -732,11 +982,16 @@ export class SchedulerService {
       ]),
     );
 
-    return dependencies.every(
-      (dependency) =>
-        dependency.condition === DependencyCondition.SUCCESS &&
-        predecessorStatuses.get(dependency.predecessorTaskId) ===
-          TaskExecutionStatus.COMPLETED,
+    return (
+      evaluateDependencySet(
+        dependencies.map((dependency) => ({
+          predecessorTaskId: dependency.predecessorTaskId,
+          condition: dependency.condition,
+          predecessorStatus: predecessorStatuses.get(
+            dependency.predecessorTaskId,
+          ),
+        })),
+      ) === 'satisfied'
     );
   }
 }

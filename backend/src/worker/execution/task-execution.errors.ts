@@ -14,6 +14,15 @@ export type TaskFailureCategory =
   | 'timeout'
   | 'serialization';
 
+export class TaskCancellationRequestedError extends Error {
+  constructor(
+    message = 'Workflow execution cancellation was requested',
+  ) {
+    super(message);
+    this.name = TaskCancellationRequestedError.name;
+  }
+}
+
 export class TaskResultSerializationError extends Error {
   constructor(message = 'Task handler result is not JSON-serializable') {
     super(message);

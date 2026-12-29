@@ -73,6 +73,7 @@ function createHarness() {
     taskDefinitions: [
       {
         id: 'root-task',
+        handlerKey: 'example.echo',
         maxAttempts: 3,
         retryInitialDelaySeconds: 5,
         retryMaxDelaySeconds: 300,
@@ -81,6 +82,7 @@ function createHarness() {
       },
       {
         id: 'middle-task-a',
+        handlerKey: 'example.echo',
         maxAttempts: 4,
         retryInitialDelaySeconds: 6,
         retryMaxDelaySeconds: 300,
@@ -89,6 +91,7 @@ function createHarness() {
       },
       {
         id: 'middle-task-b',
+        handlerKey: 'example.echo',
         maxAttempts: 2,
         retryInitialDelaySeconds: 7,
         retryMaxDelaySeconds: 300,
@@ -97,6 +100,7 @@ function createHarness() {
       },
       {
         id: 'leaf-task',
+        handlerKey: 'example.echo',
         maxAttempts: 5,
         retryInitialDelaySeconds: 8,
         retryMaxDelaySeconds: 300,
@@ -327,6 +331,7 @@ describe('SchedulerService', () => {
         taskDefinitions: {
           select: {
             id: true,
+            handlerKey: true,
             maxAttempts: true,
             retryInitialDelaySeconds: true,
             retryMaxDelaySeconds: true,
@@ -346,7 +351,7 @@ describe('SchedulerService', () => {
           workflowExecutionId: 'execution-id',
           workflowVersionId: 'pinned-version-id',
           taskDefinitionId: 'root-task',
-          status: TaskExecutionStatus.READY,
+          status: TaskExecutionStatus.BLOCKED,
           maxAttempts: 3,
           retryInitialDelaySeconds: 5,
           retryMaxDelaySeconds: 300,
@@ -1174,5 +1179,167 @@ describe('SchedulerService', () => {
       },
     });
     expect(transaction.outbox.create).not.toHaveBeenCalled();
+  });
+
+  it('re-sweeps lingering tasks and dispatch outbox when finalizing cancellation', async () => {
+    const lockedExecution = {
+      id: 'execution-id',
+      organizationId: 'organization-id',
+      workflowVersionId: 'version-id',
+      status: WorkflowExecutionStatus.CANCELLING,
+    };
+    const transaction = {
+      $queryRaw: vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
+        const sql = strings.join(' ');
+        if (sql.includes('FROM "WorkflowExecution"')) return [lockedExecution];
+        return [];
+      }),
+      workflowExecution: {
+        findUnique: vi.fn().mockResolvedValue({
+          status: WorkflowExecutionStatus.CANCELLED,
+        }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      taskExecution: {
+        findMany: vi
+          .fn()
+          .mockResolvedValue([
+            { id: 'lingering-retry' },
+            { id: 'lingering-approval' },
+          ]),
+        updateMany: vi.fn().mockResolvedValue({ count: 2 }),
+        count: vi.fn().mockResolvedValue(0),
+      },
+      outbox: {
+        updateMany: vi.fn().mockResolvedValue({ count: 2 }),
+      },
+      taskAttempt: {
+        updateMany: vi.fn(),
+      },
+    };
+    const prisma = {
+      $transaction: vi.fn(
+        async <T>(callback: (client: typeof transaction) => Promise<T>) =>
+          callback(transaction),
+      ),
+    };
+    const service = createScheduler(prisma);
+
+    await expect(service.reconcileExecution('execution-id')).resolves.toBe(
+      WorkflowExecutionStatus.CANCELLED,
+    );
+
+    expect(transaction.taskExecution.findMany).toHaveBeenCalledWith({
+      where: {
+        workflowExecutionId: 'execution-id',
+        status: {
+          in: [
+            TaskExecutionStatus.BLOCKED,
+            TaskExecutionStatus.READY,
+            TaskExecutionStatus.QUEUED,
+            TaskExecutionStatus.RETRY_WAIT,
+            TaskExecutionStatus.WAITING_APPROVAL,
+          ],
+        },
+      },
+      select: { id: true },
+    });
+    expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith({
+      where: {
+        workflowExecutionId: 'execution-id',
+        id: { in: ['lingering-retry', 'lingering-approval'] },
+        status: {
+          in: [
+            TaskExecutionStatus.BLOCKED,
+            TaskExecutionStatus.READY,
+            TaskExecutionStatus.QUEUED,
+            TaskExecutionStatus.RETRY_WAIT,
+            TaskExecutionStatus.WAITING_APPROVAL,
+          ],
+        },
+      },
+      data: {
+        status: TaskExecutionStatus.CANCELLED,
+        error: {
+          name: 'WorkflowCancelledError',
+          message: 'Workflow execution was cancelled',
+          category: 'timeout',
+          retryable: false,
+          code: 'WORKFLOW_CANCELLED',
+        },
+        nextRetryAt: null,
+        completedAt: expect.any(Date),
+      },
+    });
+    expect(transaction.outbox.updateMany).toHaveBeenCalledWith({
+      where: {
+        eventType: 'task.execution.dispatch',
+        aggregateType: 'TaskExecution',
+        aggregateId: {
+          in: ['lingering-retry', 'lingering-approval'],
+        },
+        status: { in: ['PENDING', 'FAILED', 'PROCESSING'] },
+      },
+      data: {
+        status: 'CANCELLED',
+        lockedAt: null,
+        nextAttemptAt: null,
+        lastError: 'Workflow execution cancelled',
+      },
+    });
+    expect(transaction.workflowExecution.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'execution-id',
+        status: WorkflowExecutionStatus.CANCELLING,
+      },
+      data: {
+        status: WorkflowExecutionStatus.CANCELLED,
+        completedAt: expect.any(Date),
+      },
+    });
+  });
+
+  it('keeps a cancelling execution open while active tasks remain', async () => {
+    const lockedExecution = {
+      id: 'execution-id',
+      organizationId: 'organization-id',
+      workflowVersionId: 'version-id',
+      status: WorkflowExecutionStatus.CANCELLING,
+    };
+    const transaction = {
+      $queryRaw: vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
+        const sql = strings.join(' ');
+        if (sql.includes('FROM "WorkflowExecution"')) return [lockedExecution];
+        return [];
+      }),
+      workflowExecution: {
+        findUnique: vi.fn(),
+        updateMany: vi.fn(),
+      },
+      taskExecution: {
+        findMany: vi.fn().mockResolvedValue([]),
+        updateMany: vi.fn(),
+        count: vi.fn().mockResolvedValue(1),
+      },
+      outbox: {
+        updateMany: vi.fn(),
+      },
+      taskAttempt: {
+        updateMany: vi.fn(),
+      },
+    };
+    const prisma = {
+      $transaction: vi.fn(
+        async <T>(callback: (client: typeof transaction) => Promise<T>) =>
+          callback(transaction),
+      ),
+    };
+    const service = createScheduler(prisma);
+
+    await expect(service.reconcileExecution('execution-id')).resolves.toBe(
+      WorkflowExecutionStatus.CANCELLING,
+    );
+    expect(transaction.taskExecution.updateMany).not.toHaveBeenCalled();
+    expect(transaction.workflowExecution.updateMany).not.toHaveBeenCalled();
   });
 });

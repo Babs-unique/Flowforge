@@ -1150,7 +1150,7 @@ describe('Phase 7 retries, recovery, idempotency, and outage handling', () => {
     ).resolves.toBe(true);
   }, 30_000);
 
-  it('keeps the workflow running during retry wait, fails it on permanent failure, blocks dependents, and retains independent completed results', async () => {
+  it('keeps the workflow running during retry wait, fails it on permanent failure, skips dependents, and retains independent completed results', async () => {
     const clientA = trackClient(createClient());
     const clientB = trackClient(createClient());
     const lockClient = trackClient(createClient());
@@ -1302,8 +1302,10 @@ describe('Phase 7 retries, recovery, idempotency, and outage handling', () => {
       },
     });
 
-    // Concurrent reconciliation must converge to FAILED without releasing or
-    // dispatching the dependent task and without altering completed results.
+    // Concurrent reconciliation must converge to FAILED without dispatching
+    // the unsatisfied dependent task and without altering completed results.
+    // Phase 8 finalizes the SUCCESS-only dependent as SKIPPED once its
+    // predecessor is terminally FAILED.
     const lockAcquired = deferred();
     const releaseLock = deferred();
     const lockHolder = lockClient
@@ -1347,7 +1349,7 @@ describe('Phase 7 retries, recovery, idempotency, and outage handling', () => {
         select: { status: true, result: true },
       }),
     ).resolves.toEqual({
-      status: TaskExecutionStatus.BLOCKED,
+      status: TaskExecutionStatus.SKIPPED,
       result: null,
     });
     await expect(

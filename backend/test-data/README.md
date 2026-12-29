@@ -45,6 +45,16 @@ test-account credentials, organization IDs, workflow IDs, and version IDs.
 - **Worker Dependency Verification**: PUBLISHED two-task linear workflow using
   the registered `example.echo` handler; the collection verifies the successor
   starts only after its predecessor completes.
+- **Worker Approval Verification**: PUBLISHED approval gate using the
+  `approval.gate` handler with a `SUCCESS` follow-up branch and a `FAILURE`
+  rejection branch. It supports pause/resume/cancel and approve/reject checks;
+  approving completes the workflow after the follow-up runs, while rejecting
+  marks the gate `FAILED` (`APPROVAL_REJECTED`), skips the success branch, runs
+  the failure branch, and fails the workflow.
+- **Worker Branching Verification**: PUBLISHED conditional branching workflow
+  whose `example.fail` root selects `FAILURE` and `ALWAYS` branches, skips the
+  `SUCCESS` branch (`SKIPPED`, no attempts), and joins the two selected branches
+  with an AND dependency before the workflow fails.
 - The worker verification fixtures use registered handlers. Because published
   versions are immutable, the seed script creates and publishes the next version
   when an older fixture version no longer matches the expected task specs.
@@ -118,6 +128,13 @@ The collection covers every currently implemented HTTP route:
   successful handlers complete tasks with echoed results, and a registered
   handler failure fails both the task and workflow. The collection polls the
   execution endpoint until these transitions reach a terminal status.
+- Phase 8 advanced workflows: pause/resume/cancel authorization and state
+  transitions, idempotent repeated cancel, approval listing as a member and
+  forbidden pause/approval as a member, persistent approval request waiting
+  without a worker lease, approve/reject decisions with idempotency and
+  conflicting-decision `409`, approved and rejected branch outcomes, cancelled
+  waiting-approval cleanup with late-approval `409`, and conditional
+  `FAILURE`/`ALWAYS` branches with `SKIPPED` success branch and AND join.
 
 It also exercises invalid DTOs and UUIDs, authentication failures, membership
 authorization and tenant isolation, cyclic publishing rejection, draft,

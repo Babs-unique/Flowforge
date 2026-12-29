@@ -81,6 +81,7 @@ function createService(
     attemptUpdateCounts?: number[];
     attemptCount?: number;
     taskExecution?: Record<string, unknown>;
+    workflowStatus?: WorkflowExecutionStatus;
     leaseUpdateCount?: number;
   } = {},
 ) {
@@ -92,6 +93,14 @@ function createService(
       const sql = strings.join(' ');
       if (sql.trim().startsWith('SELECT statement_timestamp()')) {
         return [{ now }];
+      }
+      if (sql.includes('FOR UPDATE OF we')) {
+        return [
+          {
+            id: 'workflow-execution-id',
+            status: options.workflowStatus ?? WorkflowExecutionStatus.RUNNING,
+          },
+        ];
       }
       if (sql.includes('FOR UPDATE OF te')) {
         return (
@@ -210,6 +219,9 @@ describe('TaskExecutionService', () => {
 
       expect(prisma.$transaction).toHaveBeenCalledOnce();
       expect(transaction.$queryRaw.mock.calls[0]?.[0].join(' ')).toContain(
+        'FOR UPDATE OF we',
+      );
+      expect(transaction.$queryRaw.mock.calls[1]?.[0].join(' ')).toContain(
         'FOR UPDATE OF te',
       );
       expect(transaction.worker.upsert).toHaveBeenCalledWith({
@@ -304,6 +316,38 @@ describe('TaskExecutionService', () => {
         reason: 'task-not-claimable',
       });
       expect(active.transaction.taskExecution.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('defers claims for paused workflows without creating attempts or leases', async () => {
+      const { service, transaction } = createService({
+        workflowStatus: WorkflowExecutionStatus.PAUSED,
+      });
+
+      await expect(
+        service.claim('task-execution-id', 'worker-1'),
+      ).resolves.toEqual({
+        claimed: false,
+        reason: 'workflow-paused',
+      });
+      expect(transaction.taskExecution.updateMany).not.toHaveBeenCalled();
+      expect(transaction.executionLease.create).not.toHaveBeenCalled();
+      expect(transaction.taskAttempt.create).not.toHaveBeenCalled();
+    });
+
+    it('does not claim work for cancelling or cancelled workflows', async () => {
+      for (const workflowStatus of [
+        WorkflowExecutionStatus.CANCELLING,
+        WorkflowExecutionStatus.CANCELLED,
+      ]) {
+        const { service, transaction } = createService({ workflowStatus });
+        await expect(
+          service.claim('task-execution-id', 'worker-1'),
+        ).resolves.toEqual({
+          claimed: false,
+          reason: 'task-not-claimable',
+        });
+        expect(transaction.taskExecution.updateMany).not.toHaveBeenCalled();
+      }
     });
 
     it.each([
@@ -469,6 +513,160 @@ describe('TaskExecutionService', () => {
         conflict,
       );
       expect(transaction.taskAttempt.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('cancellation cooperation', () => {
+    it('reports cancellation only for cancelling or cancelled workflows', async () => {
+      const client = {
+        workflowExecution: {
+          findUnique: vi
+            .fn()
+            .mockResolvedValueOnce({ status: WorkflowExecutionStatus.RUNNING })
+            .mockResolvedValueOnce({ status: WorkflowExecutionStatus.PAUSED })
+            .mockResolvedValueOnce({
+              status: WorkflowExecutionStatus.CANCELLING,
+            })
+            .mockResolvedValueOnce({
+              status: WorkflowExecutionStatus.CANCELLED,
+            }),
+        },
+      };
+      const service = new TaskExecutionService(
+        client as unknown as PrismaService,
+      );
+
+      await expect(
+        service.isCancellationRequested('workflow-1'),
+      ).resolves.toBe(false);
+      await expect(
+        service.isCancellationRequested('workflow-1'),
+      ).resolves.toBe(false);
+      await expect(
+        service.isCancellationRequested('workflow-1'),
+      ).resolves.toBe(true);
+      await expect(
+        service.isCancellationRequested('workflow-1'),
+      ).resolves.toBe(true);
+    });
+
+    it('cancels a fenced running task without retry during cancellation', async () => {
+      const { service, transaction } = createService({
+        taskExecution: {
+          workflowExecution: { status: WorkflowExecutionStatus.CANCELLING },
+        },
+      });
+
+      await expect(
+        service.cancelRunning(
+          'task-execution-id',
+          attemptReference({ id: 'attempt-2', attemptNumber: 2 }),
+          'worker-1',
+        ),
+      ).resolves.toBe(true);
+
+      expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith({
+        where: expect.objectContaining({
+          id: 'task-execution-id',
+          status: TaskExecutionStatus.RUNNING,
+          attemptCount: 2,
+          workflowExecution: {
+            is: {
+              status: {
+                in: [
+                  WorkflowExecutionStatus.CANCELLING,
+                  WorkflowExecutionStatus.CANCELLED,
+                ],
+              },
+            },
+          },
+          lease: {
+            is: {
+              workerId: 'worker-1',
+              leaseToken: oldLeaseToken,
+              fencingToken: 1n,
+              expiresAt: { gt: dbNow },
+            },
+          },
+        }),
+        data: {
+          status: TaskExecutionStatus.CANCELLED,
+          error: {
+            name: 'WorkflowCancelledError',
+            message: 'Workflow execution cancellation was requested',
+            category: 'timeout',
+            retryable: false,
+            code: 'WORKFLOW_CANCELLED',
+          },
+          nextRetryAt: null,
+          completedAt: dbNow,
+        },
+      });
+      expect(transaction.taskAttempt.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'attempt-2',
+          taskExecutionId: 'task-execution-id',
+          attemptNumber: 2,
+          workerId: 'worker-1',
+          status: TaskAttemptStatus.RUNNING,
+        },
+        data: {
+          status: TaskAttemptStatus.CANCELLED,
+          error: {
+            name: 'WorkflowCancelledError',
+            message: 'Workflow execution cancellation was requested',
+            category: 'timeout',
+            retryable: false,
+            code: 'WORKFLOW_CANCELLED',
+          },
+          completedAt: dbNow,
+        },
+      });
+    });
+
+    it('does not let a stale worker cancel after losing its lease', async () => {
+      const { service, transaction } = createService({
+        taskUpdateCounts: [0],
+      });
+
+      await expect(
+        service.cancelRunning(
+          'task-execution-id',
+          attemptReference(),
+          'worker-1',
+        ),
+      ).resolves.toBe(false);
+      expect(transaction.taskAttempt.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('marks a failed active task as cancelled when cancellation was requested', async () => {
+      const { service, transaction } = createService({
+        taskExecution: {
+          maxAttempts: 4,
+          workflowExecution: { status: WorkflowExecutionStatus.CANCELLING },
+        },
+      });
+
+      await expect(
+        service.fail(
+          'task-execution-id',
+          attemptReference({ id: 'attempt-2', attemptNumber: 2 }),
+          new RetryableTaskError('temporary outage'),
+          'worker-1',
+        ),
+      ).resolves.toBe(true);
+
+      expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: TaskExecutionStatus.CANCELLED,
+            error: expect.objectContaining({ code: 'WORKFLOW_CANCELLED' }),
+            nextRetryAt: null,
+            completedAt: dbNow,
+          }),
+        }),
+      );
+      expect(transaction.executionLease.updateMany).not.toHaveBeenCalled();
     });
   });
 

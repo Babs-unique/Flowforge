@@ -13,6 +13,7 @@ import {
   toSafeErrorName,
 } from '../../common/sanitization.js';
 import {
+  TaskCancellationRequestedError,
   TaskExecutionPersistenceError,
   TaskResultSerializationError,
 } from '../execution/task-execution.errors.js';
@@ -30,6 +31,7 @@ export interface TaskExecutionJobPayload {
 const taskExecutionIdPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const unsupportedHandlerDelayMs = 30_000;
+const pausedWorkflowDelayMs = 5_000;
 
 export function validateTaskExecutionJob(
   job: Pick<Job, 'name' | 'data'>,
@@ -100,6 +102,20 @@ export class WorkerProcessor extends WorkerHost {
       throw error;
     }
     if (!claim.claimed) {
+      if (claim.reason === 'workflow-paused') {
+        if (!job.token) {
+          throw new Error(
+            `Task execution ${taskExecutionId} belongs to a paused workflow`,
+          );
+        }
+        // Do not consume a queued job while paused. Keep it in the queue so
+        // resume can claim it without creating a duplicate outbox record.
+        await job.moveToDelayed(
+          Date.now() + pausedWorkflowDelayMs,
+          job.token,
+        );
+        throw new DelayedError();
+      }
       if (claim.reason === 'unsupported-handler') {
         this.logger.error(
           `Deferring task execution ${taskExecutionId}: no handler registered for "${claim.handlerKey}"`,
@@ -137,6 +153,7 @@ export class WorkerProcessor extends WorkerHost {
       // errors become task outcomes, while database errors remain BullMQ errors.
       let result: unknown;
       let handlerFailed = false;
+      let handlerCancelled = false;
       let handlerError: unknown;
       try {
         const handler = this.handlers.resolve(claim.handlerKey);
@@ -147,11 +164,28 @@ export class WorkerProcessor extends WorkerHost {
           attemptId: claim.attempt.id,
           attemptNumber: claim.attempt.attemptNumber,
           idempotencyKey: `task-execution:${taskExecutionId}`,
+          isCancellationRequested: () =>
+            this.taskExecutions.isCancellationRequested(
+              claim.workflowExecutionId,
+            ),
+          throwIfCancellationRequested: async () => {
+            if (
+              await this.taskExecutions.isCancellationRequested(
+                claim.workflowExecutionId,
+              )
+            ) {
+              throw new TaskCancellationRequestedError();
+            }
+          },
         };
         result = await handler.handle(claim.configuration, context);
       } catch (error) {
-        handlerFailed = true;
-        handlerError = error;
+        if (error instanceof TaskCancellationRequestedError) {
+          handlerCancelled = true;
+        } else {
+          handlerFailed = true;
+          handlerError = error;
+        }
       }
 
       await heartbeat.stop();
@@ -188,6 +222,28 @@ export class WorkerProcessor extends WorkerHost {
           `Heartbeat failed for task execution ${taskExecutionId}`,
           { cause: heartbeat.failure },
         );
+      }
+
+      if (handlerCancelled) {
+        const cancelled = await this.taskExecutions.cancelRunning(
+          taskExecutionId,
+          claim.attempt,
+          this.workerIdentity.workerId,
+        );
+        if (!cancelled) {
+          this.logger.warn(
+            JSON.stringify({
+              event: 'task.ownership.lost',
+              action: 'cancel',
+              taskExecutionId,
+              attemptId: claim.attempt.id,
+              attemptNumber: claim.attempt.attemptNumber,
+              workerId: this.workerIdentity.workerId,
+              reason: 'lease-or-state-no-longer-current',
+            }),
+          );
+        }
+        return;
       }
 
       if (handlerFailed) {

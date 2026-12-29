@@ -179,6 +179,9 @@ export async function cleanupOrganizations(
           taskExecution: { workflowExecutionId: { in: executionIds } },
         },
       });
+      await transaction.approvalRequest.deleteMany({
+        where: { workflowExecutionId: { in: executionIds } },
+      });
       await transaction.workflowEvent.deleteMany({
         where: { workflowExecutionId: { in: executionIds } },
       });

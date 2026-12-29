@@ -1,6 +1,7 @@
 import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
 import { TransformInterceptor } from './transform/transform.interceptor.js';
 import { AppModule, ObserveInstrument } from './app.module.js';
@@ -11,6 +12,7 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
     instrument: ObserveInstrument,
   });
+  app.enableShutdownHooks();
   const config = app.get(ConfigService);
   const rawOrigins = config.getOrThrow<string | string[]>('CORS_ORIGINS');
 
@@ -37,6 +39,16 @@ async function bootstrap() {
       forbidNonWhitelisted: true,
     }),
   );
+
+  const swaggerConfig = new DocumentBuilder()
+    .setTitle('FlowForge API')
+    .setDescription(
+      'Workflow execution APIs including pause/resume/cancel, conditional branches, and approval gates.',
+    )
+    .setVersion('1.0')
+    .build();
+  const document = SwaggerModule.createDocument(app, swaggerConfig);
+  SwaggerModule.setup('docs', app, document);
 
   const port = config.getOrThrow<number>('PORT');
   await app.listen(port);

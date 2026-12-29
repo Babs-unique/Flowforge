@@ -161,12 +161,15 @@ state or Redis, for coordination:
     Retries reuse the task lifecycle `RUNNING -> RETRY_WAIT -> READY -> QUEUED
     -> RUNNING`, and a scheduler promotes due retries and creates the dispatch
     outbox row in the same transaction as the workflow row lock.
-12. PostgreSQL remains the authority for workflow aggregation. `RETRY_WAIT`,
-    `READY`, `QUEUED`, `RUNNING`, and `BLOCKED` tasks keep a workflow
-    `RUNNING`; any terminal `FAILED` task makes it `FAILED`; only all tasks
-    `COMPLETED` makes it `COMPLETED`. Dependents are released only when every
-    predecessor is `COMPLETED`, so a failed prerequisite never starts its
-    dependents even if a task can be re-run manually in the future.
+12. PostgreSQL remains the authority for workflow aggregation and conditional
+    branching. `RETRY_WAIT`, `READY`, `QUEUED`, `RUNNING`, `WAITING_APPROVAL`,
+    and `BLOCKED` tasks keep a workflow `RUNNING`. Aggregation waits until every
+    task execution is terminal (`COMPLETED`, `FAILED`, `SKIPPED`, or
+    `CANCELLED`); any `FAILED` task makes the workflow `FAILED`, and only all
+    `COMPLETED`/`SKIPPED` tasks make it `COMPLETED`. Each dependent is
+    evaluated against every persisted predecessor outcome with AND semantics,
+    so failed prerequisites skip `SUCCESS` branches unless a `FAILURE` or
+    `ALWAYS` edge selects them.
 
 PostgreSQL fencing and lease checks protect authoritative database state; they
 cannot automatically prevent arbitrary external side effects. A handler that
@@ -316,17 +319,180 @@ distributed transaction for external side effects; retry policy changes only
 apply to future executions or new snapshots, not already-running tasks; and
 jitter is best-effort randomized rather than a strict per-task schedule.
 
+## Advanced workflows (Phase 8)
+
+Phase 8 builds on the same PostgreSQL row locks, transactional outbox rows,
+BullMQ transport jobs, worker leases, fencing tokens, and retry snapshots used
+by Phases 3-7. It adds nullable/reversible schema additions and one migration
+(`20261229130000_phase8_advanced_workflows`) rather than changing or resetting
+earlier migrations. PostgreSQL remains the only coordination authority; no
+Redis lock or external workflow engine is used.
+
+### Pause, resume, and cancel
+
+OWNER and ADMIN organization members can control executions through:
+
+- `POST /organizations/:organizationId/workflows/:workflowId/executions/:executionId/pause`
+- `POST /organizations/:organizationId/workflows/:workflowId/executions/:executionId/resume`
+- `POST /organizations/:organizationId/workflows/:workflowId/executions/:executionId/cancel`
+
+All control routes validate UUIDs, scope the execution to the organization and
+workflow, require an authenticated member, and return `403` for non-privileged
+members, `404` for another tenant's execution, and `409` for invalid state
+transitions.
+
+Pause is allowed only while an execution is `RUNNING`. The pause transaction
+locks the workflow row, transitions atomically to `PAUSED`, and leaves existing
+task attempts and results intact. While paused, the scheduler does not release
+dependents, promote due retries, or dispatch `READY` work. The outbox publisher
+does not publish dispatch rows for paused workflows; it defers pending rows by
+moving `nextAttemptAt` into the future and recording
+`PAUSED_OUTBOX_DEFER_REASON`, and it marks non-dispatchable rows cancelled.
+BullMQ jobs consumed for a paused task are delayed with `moveToDelayed` and
+`DelayedError` without creating another outbox row or attempt. A handler that
+was already claimed before pause may still complete or fail; a failure may
+persist `RETRY_WAIT` and `nextRetryAt`, but that retry is never promoted while
+paused.
+
+Resume is allowed only from `PAUSED`. The resume transaction locks the workflow
+row, transitions back to `RUNNING`, clears the pause deferral on still-dispatchable
+outbox rows (`nextAttemptAt = null`, `lastError = null`), and re-evaluates
+dependency readiness. It does not create duplicate dispatch rows, attempts, or
+reset `nextRetryAt`; concurrent resume requests are serialized by the workflow
+row lock, and only one transition succeeds.
+
+Cancel accepts `RUNNING` or `PAUSED` (and repeated cancellation requests while
+`CANCELLING`/`CANCELLED` are idempotent). While active `RUNNING` work exists,
+cancellation transitions atomically to `CANCELLING`, marks all non-active tasks
+(`BLOCKED`, `READY`, `QUEUED`, `RETRY_WAIT`, `WAITING_APPROVAL`) `CANCELLED`
+with a `WORKFLOW_CANCELLED` error, and cancels their pending/failed/processing
+dispatch outbox rows so no new attempt can be dispatched. Completed results and
+attempt history are preserved. Active handler attempts may finish (or fail);
+their results are preserved, but failures during cancellation are recorded as a
+cancelled attempt rather than scheduling a retry. When no active `RUNNING` task
+remains, the scheduler transitions `CANCELLING` to `CANCELLED` with `completedAt`
+and re-sweeps any non-active tasks or dispatch outbox rows that raced with the
+initial cancellation transaction. Lease recovery during cancellation retires an
+expired attempt as `TIMED_OUT` without retry, and stale fencing tokens can never
+overwrite cancellation or a newer state.
+
+Cancellation is cooperative. The worker passes a cooperative cancellation
+context to handlers and exposes a checkpoint; handlers that call it can stop
+early when cancellation is requested. Long-running or CPU-bound handlers that
+never check the cancellation signal are not forcibly interrupted: their attempt
+still holds its lease until completion, failure, or lease expiry, and the
+workflow remains `CANCELLING` until that active work resolves. External side
+effects still require idempotency or downstream fencing.
+
+### Conditional dependencies and branching
+
+Task dependencies accept `SUCCESS`, `FAILURE`, and `ALWAYS` conditions (also
+accepted on task-dependency create/update DTOs). The central evaluator in
+`src/dependency/dependency-evaluator.ts` evaluates each edge against persisted
+predecessor task outcomes:
+
+- `SUCCESS` is satisfied only by a `COMPLETED` predecessor.
+- `FAILURE` is satisfied only by a `FAILED` predecessor.
+- `ALWAYS` is satisfied by any terminal predecessor (`COMPLETED`, `FAILED`,
+  `SKIPPED`, or `CANCELLED`).
+- Unknown/unsupported conditions fail closed and never satisfy an edge, so a
+  task with one is skipped rather than executed.
+
+Multiple dependencies are combined with AND semantics: every edge must be
+satisfied. A task is finalized only once every predecessor is terminal, which
+keeps branching deterministic when schedulers and workers update different
+predecessors concurrently. Unsatisfied tasks transition to the new `SKIPPED`
+status with a `DEPENDENCY_CONDITION_NOT_MET` error, `completedAt`, zero attempts,
+and no dispatch outbox row. Skipped paths cascade in the same locked scheduler
+transaction, so unselected branches can never deadlock or execute.
+
+A branching definition can model alternative success/failure paths. For
+example, given a `root` task with edges:
+
+- `root -> success-handler` with `condition: SUCCESS`
+- `root -> failure-handler` with `condition: FAILURE`
+- `root -> cleanup-handler` with `condition: ALWAYS`
+
+When `root` completes, `success-handler` and `cleanup-handler` run and
+`failure-handler` is `SKIPPED`. When `root` fails, `success-handler` is
+`SKIPPED`, while `failure-handler` and `cleanup-handler` run. A join task with
+`SUCCESS` edges from both `failure-handler` and `cleanup-handler` waits for both
+(AND) before executing. If a branch that was skipped feeds another `SUCCESS`
+branch, that downstream branch is also `SKIPPED`, as verified by the Phase 8
+integration tests and manual fixtures.
+
+Workflow aggregation waits for all tasks to reach a terminal state before
+finalizing. If any task is `FAILED`, the workflow becomes `FAILED` even when
+failure/always branches completed successfully; otherwise all
+`COMPLETED`/`SKIPPED` tasks yield `COMPLETED`. In particular, rejecting an
+approval gate makes the gate task `FAILED`, so the workflow ends `FAILED` after
+its selected failure branches settle, while the gate's `SUCCESS` branch is
+`SKIPPED`.
+
+### Approval gates
+
+A task definition with handler key `approval.gate` is an approval gate. When a
+gate is a ready root task (or becomes ready through dependency evaluation), the
+scheduler transitions the task execution to `WAITING_APPROVAL` and creates a
+persistent `ApprovalRequest` row tied to the execution and task execution
+(unique per task execution). The gate does not create a dispatch outbox row and
+never holds a worker lease or open database transaction while waiting; all
+scheduler/worker transactions commit and release their locks, so approval can
+wait indefinitely without consuming worker capacity.
+
+OWNER and ADMIN members can decide requests with:
+
+- `GET /organizations/:organizationId/workflows/:workflowId/executions/:executionId/approvals?status=PENDING&page=1&limit=20` (any member; filter by `PENDING`, `APPROVED`, or `REJECTED`)
+- `POST /organizations/:organizationId/workflows/:workflowId/executions/:executionId/approvals/:approvalId/approve`
+- `POST /organizations/:organizationId/workflows/:workflowId/executions/:executionId/approvals/:approvalId/reject`
+
+Decision bodies may include an optional trimmed `comment` up to 2000
+characters. Decisions are transactional under the workflow row lock and are
+allowed while the execution is `RUNNING` or `PAUSED`. Approving moves the gate
+task to `COMPLETED` with a result storing the approval ID, decision, decider,
+timestamp, and comment; rejecting marks the gate task `FAILED` with error code
+`APPROVAL_REJECTED` (non-retryable, zero worker attempts), which selects
+`FAILURE` branches, skips `SUCCESS` branches, and eventually fails the workflow.
+The first decision is immutable: repeating the same decision returns `200` with
+the original decider/timestamp/comment (ignoring later comments), while a
+conflicting decision returns `409`. Decisions on a cancelled execution return
+`409`, and pending requests remain historical records when cancellation cancels
+the waiting task. Dependency readiness is re-evaluated when the execution is
+resumed or on the next scheduler reconciliation. No approval expiry is
+implemented in this phase; requests remain pending until decided or cancelled.
+
+### API documentation and schema notes
+
+Swagger is enabled on the API process at `/docs` (generated from controller
+decorators). The Phase 8 migration adds `DependencyCondition.FAILURE`/`ALWAYS`,
+`TaskExecutionStatus.WAITING_APPROVAL`/`SKIPPED`,
+`OutboxStatus.CANCELLED`, the `ApprovalStatus` enum, and the
+`ApprovalRequest` model with foreign keys to the workflow execution and task
+execution. Existing Phase 3-7 execution snapshots, immutable published
+versions, outbox IDs, lease fencing, retry timing, and event history remain
+unchanged.
+
+Known Phase 8 limits: cancellation cannot interrupt a handler that ignores
+cooperative checkpoints; approvals have no automatic expiry/escalation; branch
+conditions are evaluated from task status only (no expression language or
+payload-based conditions); skipped tasks are terminal and cannot be manually
+re-run through an API; and there is no bulk approval or notification delivery
+beyond REST listing and events.
+
 ## Manual API checks
 
 The checked-in Postman collection is generated from
 `postman/build-manual-collection.mjs`. Run `npm run postman:build` after editing
-the generator. Start PostgreSQL, Redis, and the API, then run
-`npm run seed:manual` followed by `npm run postman:test` to run the existing
-collection with Newman. Start the API, scheduler, and worker processes first,
-along with PostgreSQL and Redis, because the collection also polls scheduler
-and worker execution outcomes. Use `npm run start:scheduler` and
-`npm run start:worker` (or their `:dev` variants) in separate terminals. The
-environment defaults to port `3030`; after seeding, update both `baseUrl` and
+the generator. Start PostgreSQL, Redis, and the API, scheduler, and worker
+processes in separate terminals (`npm run start`, `npm run start:scheduler`,
+and `npm run start:worker`, or their `:dev` variants), then run
+`npm run seed:manual` followed by `npm run postman:test` to run the collection
+with Newman. The collection includes a Phase 8 folder covering execution
+pause/resume/cancel, approval gates, approval decisions, and conditional
+branching; it runs before the organization-membership folder removes the seeded
+member fixture, while the API, scheduler, and worker are all live because the
+collection polls scheduler and worker execution outcomes. The environment
+defaults to port `3030`; after seeding, update both `baseUrl` and
 `noCookieBaseUrl` in `test-data/manual-api.postman_environment.json` if the API
 uses a different `PORT`. Keep `localhost` and `127.0.0.1` as distinct hosts so cookie-dependent
 and cookie-isolated checks remain separate. Each run creates fresh temporary
