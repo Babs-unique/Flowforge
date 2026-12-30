@@ -35,7 +35,9 @@
     "seed:manual": "tsx prisma/seed-manual.ts",
     "worker:reconcile-attempt": "tsx prisma/reconcile-orphaned-attempt.ts",
     "postman:build": "node postman/build-manual-collection.mjs",
-    "postman:test": "newman run 'postman/FlowForge Manual API.postman_collection.json' --environment test-data/manual-api.postman_environment.json --bail"
+    "postman:test": "newman run 'postman/FlowForge Manual API.postman_collection.json' --environment test-data/manual-api.postman_environment.json --bail",
+    "benchmark:phase9": "tsx benchmarks/phase9-benchmarks.ts",
+    "benchmark": "tsx benchmarks/phase9-benchmarks.ts"
   },
   "dependencies": {
     "@nestjs/bullmq": "^12.1.0",

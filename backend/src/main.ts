@@ -5,6 +5,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
 import { TransformInterceptor } from './transform/transform.interceptor.js';
 import { AppModule, ObserveInstrument } from './app.module.js';
+import { ObservabilityService } from './observability/observability.service.js';
 
 async function bootstrap() {
   // Configure cross-cutting HTTP behavior before binding the listener so every
@@ -13,6 +14,7 @@ async function bootstrap() {
     instrument: ObserveInstrument,
   });
   app.enableShutdownHooks();
+  app.get(ObservabilityService).installLogger(app);
   const config = app.get(ConfigService);
   const rawOrigins = config.getOrThrow<string | string[]>('CORS_ORIGINS');
 
@@ -29,7 +31,13 @@ async function bootstrap() {
     origin: allowedOrigins,
     credentials: true,
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type'],
+    allowedHeaders: [
+      'Content-Type',
+      'X-Request-Id',
+      'X-Correlation-Id',
+      'traceparent',
+    ],
+    exposedHeaders: ['X-Request-Id', 'X-Correlation-Id', 'traceparent'],
   });
   app.useGlobalInterceptors(new TransformInterceptor());
   app.useGlobalPipes(
@@ -43,7 +51,7 @@ async function bootstrap() {
   const swaggerConfig = new DocumentBuilder()
     .setTitle('FlowForge API')
     .setDescription(
-      'Workflow execution APIs including pause/resume/cancel, conditional branches, and approval gates.',
+      'Workflow execution APIs including pause/resume/cancel, conditional branches, approval gates, execution inspection, health checks, and metrics.',
     )
     .setVersion('1.0')
     .build();

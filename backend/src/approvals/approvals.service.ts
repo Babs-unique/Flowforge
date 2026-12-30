@@ -2,6 +2,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import {
@@ -12,6 +13,9 @@ import {
   WorkflowExecutionStatus,
 } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { appendWorkflowEvent } from '../observability/audit.js';
+import { getObservabilityContext } from '../observability/context.js';
+import { recordTaskTransition } from '../observability/metrics.js';
 import type { DecideApprovalDto } from './dto/decide-approval.dto.js';
 import type { ListApprovalsDto } from './dto/list-approvals.dto.js';
 
@@ -43,6 +47,8 @@ const APPROVAL_SELECT = {
 
 @Injectable()
 export class ApprovalsService {
+  private readonly logger = new Logger(ApprovalsService.name);
+
   constructor(private readonly prisma: PrismaService) {}
 
   async list(
@@ -136,9 +142,18 @@ export class ApprovalsService {
     return this.prisma.$transaction(async (transaction) => {
       await this.requireDecisionRole(transaction, organizationId, userId);
       const rows = await transaction.$queryRaw<
-        { id: string; status: WorkflowExecutionStatus }[]
+        {
+          id: string;
+          status: WorkflowExecutionStatus;
+          correlationId?: string | null;
+          traceId?: string | null;
+        }[]
       >`
-        SELECT we."id" AS "id", we."status"::text AS "status"
+        SELECT
+          we."id" AS "id",
+          we."status"::text AS "status",
+          we."correlationId" AS "correlationId",
+          we."traceId" AS "traceId"
         FROM "WorkflowExecution" we
         INNER JOIN "WorkflowVersion" wv
           ON wv."id" = we."workflowVersionId"
@@ -187,8 +202,7 @@ export class ApprovalsService {
         );
       }
       if (
-        approval.taskExecution.status !==
-        TaskExecutionStatus.WAITING_APPROVAL
+        approval.taskExecution.status !== TaskExecutionStatus.WAITING_APPROVAL
       ) {
         throw new ConflictException(
           'Approval task is no longer waiting for a decision',
@@ -270,22 +284,38 @@ export class ApprovalsService {
         );
       }
 
-      await transaction.workflowEvent.create({
-        data: {
+      const context = getObservabilityContext();
+      const correlationId = execution.correlationId ?? context?.correlationId;
+      const traceId = execution.traceId ?? context?.traceId;
+      const approved = decision === ApprovalStatus.APPROVED;
+      await appendWorkflowEvent(transaction, {
+        workflowExecutionId: executionId,
+        taskExecutionId: approval.taskExecutionId,
+        eventType: approved ? 'approval.approved' : 'approval.rejected',
+        payload: {
+          approvalId: approval.id,
+          decision,
+          decidedByUserId: userId,
+          decidedAt: decidedAt.toISOString(),
+          ...(correlationId ? { correlationId } : {}),
+          ...(traceId ? { traceId } : {}),
+        },
+        occurredAt: decidedAt,
+      });
+      recordTaskTransition(
+        approved ? 'approval_approved' : 'approval_rejected',
+      );
+      this.logger.log(
+        JSON.stringify({
+          event: approved ? 'approval.approved' : 'approval.rejected',
           workflowExecutionId: executionId,
           taskExecutionId: approval.taskExecutionId,
-          eventType:
-            decision === ApprovalStatus.APPROVED
-              ? 'approval.approved'
-              : 'approval.rejected',
-          payload: {
-            approvalId: approval.id,
-            decision,
-            decidedByUserId: userId,
-            decidedAt: decidedAt.toISOString(),
-          },
-        },
-      });
+          approvalId: approval.id,
+          decidedByUserId: userId,
+          ...(correlationId ? { correlationId } : {}),
+          ...(traceId ? { traceId } : {}),
+        }),
+      );
 
       return transaction.approvalRequest.findUniqueOrThrow({
         where: { id: approval.id },

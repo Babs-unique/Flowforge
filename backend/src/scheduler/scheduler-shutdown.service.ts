@@ -3,11 +3,13 @@ import {
   Logger,
   OnApplicationShutdown,
   OnModuleDestroy,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { INestApplicationContext } from '@nestjs/common';
 import { SchedulerLoopService } from './scheduler-loop.service.js';
 import { OutboxPublisherService } from './outbox-publisher.service.js';
+import { HealthService } from '../observability/health.service.js';
 
 export const SCHEDULER_SHUTDOWN_SIGNALS = ['SIGTERM', 'SIGINT'] as const;
 
@@ -30,6 +32,7 @@ export class SchedulerShutdownService
     config: ConfigService,
     private readonly schedulerLoop: SchedulerLoopService,
     private readonly outboxPublisher: OutboxPublisherService,
+    @Optional() private readonly health?: HealthService,
   ) {
     this.gracePeriodMs = config.getOrThrow<number>(
       'SCHEDULER_SHUTDOWN_GRACE_PERIOD_MS',
@@ -39,6 +42,7 @@ export class SchedulerShutdownService
   async onModuleDestroy(): Promise<void> {
     if (this.shutdownStarted) return;
     this.shutdownStarted = true;
+    this.health?.markShuttingDown();
     this.logger.log(
       `Scheduler is draining in-flight cycles (grace period: ${this.gracePeriodMs}ms)`,
     );

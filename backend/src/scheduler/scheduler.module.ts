@@ -11,6 +11,7 @@ import { SchedulerShutdownService } from './scheduler-shutdown.service.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
 import { DependencyModule } from '../dependency/dependency.module.js';
 import { TASK_EXECUTION_QUEUE } from './scheduler.constants.js';
+import { ObservabilityModule } from '../observability/observability.module.js';
 
 // Standalone scheduler composition root: it owns its database/Redis wiring and
 // cron registration, and intentionally imports no API modules. The API only
@@ -28,6 +29,7 @@ import { TASK_EXECUTION_QUEUE } from './scheduler.constants.js';
       useFactory: createBullMqOptions,
     }),
     PrismaModule,
+    ObservabilityModule.forRoot('scheduler'),
     DependencyModule,
     BullModule.registerQueue({ name: TASK_EXECUTION_QUEUE }),
   ],

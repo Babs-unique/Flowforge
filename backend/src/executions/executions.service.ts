@@ -2,6 +2,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import {
@@ -15,7 +16,18 @@ import {
 import { DependencyService } from '../dependency/dependency.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PAUSED_OUTBOX_DEFER_REASON } from '../scheduler/scheduler.constants.js';
+import { appendWorkflowEvent } from '../observability/audit.js';
+import {
+  currentCorrelationId,
+  ensureTraceContext,
+  getObservabilityContext,
+  runWithObservabilityContext,
+} from '../observability/context.js';
+import { recordWorkflowTransition } from '../observability/metrics.js';
 import type { CreateExecutionDto } from './dto/create-execution.dto.js';
+import { ExecutionInspectionService } from './execution-inspection.service.js';
+import { ListExecutionEventsDto } from './dto/list-execution-events.dto.js';
+import { ListExecutionTasksDto } from './dto/list-execution-tasks.dto.js';
 
 const CONTROL_ROLES: OrganizationRole[] = [
   OrganizationRole.OWNER,
@@ -40,10 +52,15 @@ const WORKFLOW_CANCELLED_ERROR = {
 
 @Injectable()
 export class ExecutionsService {
+  private readonly logger = new Logger(ExecutionsService.name);
+  private readonly inspection: ExecutionInspectionService;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly dependencies?: DependencyService,
-  ) {}
+  ) {
+    this.inspection = new ExecutionInspectionService(prisma);
+  }
 
   async create(
     organizationId: string,
@@ -51,122 +68,166 @@ export class ExecutionsService {
     userId: string,
     dto: CreateExecutionDto,
   ) {
+    const correlationId = currentCorrelationId();
+    const trace = ensureTraceContext();
     // Version selection, execution creation, task snapshots, and the creation
     // event commit together so each accepted request is durably schedulable.
-    return this.prisma.$transaction(async (transaction) => {
-      const membership = await transaction.organizationMember.findUnique({
-        where: { userId_organizationId: { userId, organizationId } },
-        select: { role: true },
-      });
-      if (!membership) {
-        throw new NotFoundException('Organization not found');
-      }
+    return runWithObservabilityContext(
+      {
+        correlationId,
+        traceId: trace.traceId,
+        spanId: trace.spanId,
+        traceFlags: trace.traceFlags,
+      },
+      async () => {
+        const result = await this.prisma.$transaction(async (transaction) => {
+          const membership = await transaction.organizationMember.findUnique({
+            where: { userId_organizationId: { userId, organizationId } },
+            select: { role: true },
+          });
+          if (!membership) {
+            throw new NotFoundException('Organization not found');
+          }
 
-      const workflows = await transaction.$queryRaw<
-        { id: string; archivedAt: Date | null }[]
-      >`
+          const workflows = await transaction.$queryRaw<
+            { id: string; archivedAt: Date | null }[]
+          >`
         SELECT "id", "archivedAt"
         FROM "Workflow"
         WHERE "id" = ${workflowId}::uuid
           AND "organizationId" = ${organizationId}::uuid
         FOR UPDATE
       `;
-      const workflow = workflows[0];
-      if (!workflow) {
-        throw new NotFoundException('Workflow not found');
-      }
-      if (workflow.archivedAt !== null) {
-        throw new ConflictException(
-          'Archived workflows cannot start new executions',
-        );
-      }
+          const workflow = workflows[0];
+          if (!workflow) {
+            throw new NotFoundException('Workflow not found');
+          }
+          if (workflow.archivedAt !== null) {
+            throw new ConflictException(
+              'Archived workflows cannot start new executions',
+            );
+          }
 
-      // Pin to the latest published version inside this transaction; clients
-      // cannot select a draft or race a concurrent publication.
-      const version = await transaction.workflowVersion.findFirst({
-        where: {
-          workflowId,
-          organizationId,
-          status: WorkflowVersionStatus.PUBLISHED,
-        },
-        orderBy: { versionNumber: 'desc' },
-        select: {
-          id: true,
-          taskDefinitions: {
+          // Pin to the latest published version inside this transaction; clients
+          // cannot select a draft or race a concurrent publication.
+          const version = await transaction.workflowVersion.findFirst({
+            where: {
+              workflowId,
+              organizationId,
+              status: WorkflowVersionStatus.PUBLISHED,
+            },
+            orderBy: { versionNumber: 'desc' },
             select: {
               id: true,
-              maxAttempts: true,
-              retryInitialDelaySeconds: true,
-              retryMaxDelaySeconds: true,
-              retryBackoffMultiplier: true,
-              retryJitterRatio: true,
+              taskDefinitions: {
+                select: {
+                  id: true,
+                  maxAttempts: true,
+                  retryInitialDelaySeconds: true,
+                  retryMaxDelaySeconds: true,
+                  retryBackoffMultiplier: true,
+                  retryJitterRatio: true,
+                },
+              },
             },
-          },
-        },
-      });
-      if (!version) {
-        throw new ConflictException(
-          'Workflow has no published version to execute',
-        );
-      }
+          });
+          if (!version) {
+            throw new ConflictException(
+              'Workflow has no published version to execute',
+            );
+          }
 
-      const execution = await transaction.workflowExecution.create({
-        data: {
-          organizationId,
-          workflowVersionId: version.id,
-          status: WorkflowExecutionStatus.PENDING,
-          ...(dto.input !== undefined ? { input: dto.input } : {}),
-        },
-        select: {
-          id: true,
-          organizationId: true,
-          workflowVersionId: true,
-          status: true,
-          input: true,
-          createdAt: true,
-        },
-      });
+          const traceId = getObservabilityContext()?.traceId ?? trace.traceId;
+          const execution = await transaction.workflowExecution.create({
+            data: {
+              organizationId,
+              workflowVersionId: version.id,
+              status: WorkflowExecutionStatus.PENDING,
+              correlationId,
+              traceId,
+              ...(dto.input !== undefined ? { input: dto.input } : {}),
+            },
+            select: {
+              id: true,
+              organizationId: true,
+              workflowVersionId: true,
+              status: true,
+              correlationId: true,
+              traceId: true,
+              input: true,
+              createdAt: true,
+            },
+          });
 
-      if (version.taskDefinitions.length > 0) {
-        await transaction.taskExecution.createMany({
-          data: version.taskDefinitions.map((task) => ({
+          if (version.taskDefinitions.length > 0) {
+            await transaction.taskExecution.createMany({
+              data: version.taskDefinitions.map((task) => ({
+                workflowExecutionId: execution.id,
+                workflowVersionId: version.id,
+                taskDefinitionId: task.id,
+                status: TaskExecutionStatus.BLOCKED,
+                maxAttempts: task.maxAttempts,
+                retryInitialDelaySeconds: task.retryInitialDelaySeconds,
+                retryMaxDelaySeconds: task.retryMaxDelaySeconds,
+                retryBackoffMultiplier: task.retryBackoffMultiplier,
+                retryJitterRatio: task.retryJitterRatio,
+              })),
+            });
+          }
+
+          const taskExecutions = await transaction.taskExecution.findMany({
+            where: {
+              workflowExecutionId: execution.id,
+              workflowVersionId: version.id,
+            },
+            orderBy: { taskDefinitionId: 'asc' },
+          });
+
+          const requestId = getObservabilityContext()?.requestId;
+          await transaction.outbox.create({
+            data: {
+              eventType: 'workflow.execution.created',
+              aggregateType: 'WorkflowExecution',
+              aggregateId: execution.id,
+              payload: {
+                organizationId,
+                workflowId,
+                workflowVersionId: version.id,
+                workflowExecutionId: execution.id,
+                correlationId,
+                traceId,
+                ...(requestId ? { requestId } : {}),
+              },
+            },
+          });
+
+          await appendWorkflowEvent(transaction, {
             workflowExecutionId: execution.id,
-            workflowVersionId: version.id,
-            taskDefinitionId: task.id,
-            status: TaskExecutionStatus.BLOCKED,
-            maxAttempts: task.maxAttempts,
-            retryInitialDelaySeconds: task.retryInitialDelaySeconds,
-            retryMaxDelaySeconds: task.retryMaxDelaySeconds,
-            retryBackoffMultiplier: task.retryBackoffMultiplier,
-            retryJitterRatio: task.retryJitterRatio,
-          })),
+            eventType: 'workflow.execution.created',
+            payload: {
+              organizationId,
+              workflowId,
+              workflowVersionId: version.id,
+              taskCount: version.taskDefinitions.length,
+              correlationId,
+            },
+          });
+
+          return { ...execution, taskExecutions };
         });
-      }
-
-      const taskExecutions = await transaction.taskExecution.findMany({
-        where: {
-          workflowExecutionId: execution.id,
-          workflowVersionId: version.id,
-        },
-        orderBy: { taskDefinitionId: 'asc' },
-      });
-
-      await transaction.outbox.create({
-        data: {
-          eventType: 'workflow.execution.created',
-          aggregateType: 'WorkflowExecution',
-          aggregateId: execution.id,
-          payload: {
+        recordWorkflowTransition('created');
+        this.logger.log(
+          JSON.stringify({
+            event: 'workflow.execution.created',
+            workflowExecutionId: result.id,
             organizationId,
             workflowId,
-            workflowVersionId: version.id,
-            workflowExecutionId: execution.id,
-          },
-        },
-      });
-
-      return { ...execution, taskExecutions };
-    });
+            workflowVersionId: result.workflowVersionId,
+          }),
+        );
+        return result;
+      },
+    );
   }
 
   async pause(
@@ -175,7 +236,7 @@ export class ExecutionsService {
     executionId: string,
     userId: string,
   ) {
-    return this.prisma.$transaction(async (transaction) => {
+    const result = await this.prisma.$transaction(async (transaction) => {
       await this.requireControlRole(transaction, organizationId, userId);
       const execution = await this.lockScopedExecution(
         transaction,
@@ -203,18 +264,30 @@ export class ExecutionsService {
           'Workflow execution state changed before it could be paused',
         );
       }
-      await transaction.workflowEvent.create({
-        data: {
-          workflowExecutionId: executionId,
-          eventType: 'workflow.execution.paused',
-          payload: {
-            actorUserId: userId,
-            previousStatus: execution.status,
-          },
+      await appendWorkflowEvent(transaction, {
+        workflowExecutionId: executionId,
+        eventType: 'workflow.execution.paused',
+        payload: {
+          actorUserId: userId,
+          previousStatus: execution.status,
+          ...(execution.correlationId
+            ? { correlationId: execution.correlationId }
+            : {}),
         },
       });
       return this.loadControlView(transaction, executionId);
     });
+    recordWorkflowTransition('paused');
+    this.logger.log(
+      JSON.stringify({
+        event: 'workflow.execution.paused',
+        workflowExecutionId: executionId,
+        organizationId,
+        workflowId,
+        actorUserId: userId,
+      }),
+    );
+    return result;
   }
 
   async resume(
@@ -223,7 +296,7 @@ export class ExecutionsService {
     executionId: string,
     userId: string,
   ) {
-    return this.prisma.$transaction(async (transaction) => {
+    const result = await this.prisma.$transaction(async (transaction) => {
       await this.requireControlRole(transaction, organizationId, userId);
       const execution = await this.lockScopedExecution(
         transaction,
@@ -251,14 +324,15 @@ export class ExecutionsService {
           'Workflow execution state changed before it could be resumed',
         );
       }
-      await transaction.workflowEvent.create({
-        data: {
-          workflowExecutionId: executionId,
-          eventType: 'workflow.execution.resumed',
-          payload: {
-            actorUserId: userId,
-            previousStatus: execution.status,
-          },
+      await appendWorkflowEvent(transaction, {
+        workflowExecutionId: executionId,
+        eventType: 'workflow.execution.resumed',
+        payload: {
+          actorUserId: userId,
+          previousStatus: execution.status,
+          ...(execution.correlationId
+            ? { correlationId: execution.correlationId }
+            : {}),
         },
       });
 
@@ -314,6 +388,17 @@ export class ExecutionsService {
 
       return this.loadControlView(transaction, executionId);
     });
+    recordWorkflowTransition('resumed');
+    this.logger.log(
+      JSON.stringify({
+        event: 'workflow.execution.resumed',
+        workflowExecutionId: executionId,
+        organizationId,
+        workflowId,
+        actorUserId: userId,
+      }),
+    );
+    return result;
   }
 
   async cancel(
@@ -322,7 +407,8 @@ export class ExecutionsService {
     executionId: string,
     userId: string,
   ) {
-    return this.prisma.$transaction(async (transaction) => {
+    let changed = false;
+    const result = await this.prisma.$transaction(async (transaction) => {
       await this.requireControlRole(transaction, organizationId, userId);
       const execution = await this.lockScopedExecution(
         transaction,
@@ -419,23 +505,118 @@ export class ExecutionsService {
           'Workflow execution state changed before it could be cancelled',
         );
       }
-      await transaction.workflowEvent.create({
-        data: {
-          workflowExecutionId: executionId,
-          eventType:
-            nextStatus === WorkflowExecutionStatus.CANCELLED
-              ? 'workflow.execution.cancelled'
-              : 'workflow.execution.cancelling',
-          payload: {
-            actorUserId: userId,
-            previousStatus: execution.status,
-            cancelledTaskCount: cancelledTaskIds.length,
-            activeTaskCount: activeTasks,
-          },
+      await appendWorkflowEvent(transaction, {
+        workflowExecutionId: executionId,
+        eventType:
+          nextStatus === WorkflowExecutionStatus.CANCELLED
+            ? 'workflow.execution.cancelled'
+            : 'workflow.execution.cancelling',
+        payload: {
+          actorUserId: userId,
+          previousStatus: execution.status,
+          cancelledTaskCount: cancelledTaskIds.length,
+          activeTaskCount: activeTasks,
+          ...(execution.correlationId
+            ? { correlationId: execution.correlationId }
+            : {}),
         },
       });
+      changed = true;
       return this.loadControlView(transaction, executionId);
     });
+    if (changed) {
+      const transition =
+        result.status === WorkflowExecutionStatus.CANCELLED
+          ? 'cancelled'
+          : 'cancelling';
+      recordWorkflowTransition(transition);
+      this.logger.log(
+        JSON.stringify({
+          event: `workflow.execution.${transition}`,
+          workflowExecutionId: executionId,
+          organizationId,
+          workflowId,
+          actorUserId: userId,
+        }),
+      );
+    }
+    return result;
+  }
+
+  async summary(
+    organizationId: string,
+    workflowId: string,
+    executionId: string,
+    userId: string,
+  ) {
+    return this.inspection.summary(
+      organizationId,
+      workflowId,
+      executionId,
+      userId,
+    );
+  }
+
+  async listTasks(
+    organizationId: string,
+    workflowId: string,
+    executionId: string,
+    userId: string,
+    query: ListExecutionTasksDto = new ListExecutionTasksDto(),
+  ) {
+    return this.inspection.listTasks(
+      organizationId,
+      workflowId,
+      executionId,
+      userId,
+      query,
+    );
+  }
+
+  async listTaskAttempts(
+    organizationId: string,
+    workflowId: string,
+    executionId: string,
+    taskExecutionId: string,
+    userId: string,
+  ) {
+    return this.inspection.listTaskAttempts(
+      organizationId,
+      workflowId,
+      executionId,
+      taskExecutionId,
+      userId,
+    );
+  }
+
+  async branches(
+    organizationId: string,
+    workflowId: string,
+    executionId: string,
+    userId: string,
+  ) {
+    return this.inspection.branches(
+      organizationId,
+      workflowId,
+      executionId,
+      userId,
+    );
+  }
+
+  async listEvents(
+    organizationId: string,
+    workflowId: string,
+    executionId: string,
+    userId: string,
+    query: ListExecutionEventsDto = new ListExecutionEventsDto(),
+  ) {
+    return this.inspection.listEvents(
+      organizationId,
+      workflowId,
+      executionId,
+      userId,
+      query,
+    );
   }
 
   private async requireControlRole(
@@ -462,11 +643,22 @@ export class ExecutionsService {
     organizationId: string,
     workflowId: string,
     executionId: string,
-  ): Promise<{ id: string; status: WorkflowExecutionStatus } | null> {
+  ): Promise<{
+    id: string;
+    status: WorkflowExecutionStatus;
+    correlationId: string | null;
+  } | null> {
     const rows = await transaction.$queryRaw<
-      { id: string; status: WorkflowExecutionStatus }[]
+      {
+        id: string;
+        status: WorkflowExecutionStatus;
+        correlationId: string | null;
+      }[]
     >`
-      SELECT we."id" AS "id", we."status"::text AS "status"
+      SELECT
+        we."id" AS "id",
+        we."status"::text AS "status",
+        we."correlationId" AS "correlationId"
       FROM "WorkflowExecution" we
       INNER JOIN "WorkflowVersion" wv
         ON wv."id" = we."workflowVersionId"
@@ -507,112 +699,6 @@ export class ExecutionsService {
     executionId: string,
     userId: string,
   ) {
-    const membership = await this.prisma.organizationMember.findUnique({
-      where: { userId_organizationId: { userId, organizationId } },
-      select: { id: true },
-    });
-    if (!membership) {
-      throw new NotFoundException('Organization not found');
-    }
-
-    // Scope the read to the organization and workflow so another tenant or
-    // workflow cannot inspect execution internals by guessing an ID.
-    const execution = await this.prisma.workflowExecution.findFirst({
-      where: {
-        id: executionId,
-        organizationId,
-        workflowVersion: { workflowId },
-      },
-      select: {
-        id: true,
-        organizationId: true,
-        workflowVersionId: true,
-        status: true,
-        input: true,
-        result: true,
-        error: true,
-        createdAt: true,
-        startedAt: true,
-        completedAt: true,
-        updatedAt: true,
-        taskExecutions: {
-          orderBy: { taskDefinitionId: 'asc' },
-          select: {
-            id: true,
-            workflowExecutionId: true,
-            workflowVersionId: true,
-            taskDefinitionId: true,
-            status: true,
-            input: true,
-            result: true,
-            error: true,
-            attemptCount: true,
-            maxAttempts: true,
-            retryInitialDelaySeconds: true,
-            retryMaxDelaySeconds: true,
-            retryBackoffMultiplier: true,
-            retryJitterRatio: true,
-            nextRetryAt: true,
-            createdAt: true,
-            updatedAt: true,
-            startedAt: true,
-            completedAt: true,
-            taskDefinition: {
-              select: { taskKey: true, name: true, handlerKey: true },
-            },
-            attempts: {
-              orderBy: { attemptNumber: 'asc' },
-              select: {
-                id: true,
-                attemptNumber: true,
-                status: true,
-                workerId: true,
-                startedAt: true,
-                lastHeartbeatAt: true,
-                completedAt: true,
-                error: true,
-                result: true,
-                createdAt: true,
-              },
-            },
-          },
-        },
-      },
-    });
-    if (!execution) {
-      throw new NotFoundException('Workflow execution not found');
-    }
-
-    const taskExecutionIds = execution.taskExecutions.map((task) => task.id);
-    const outbox = await this.prisma.outbox.findMany({
-      where: {
-        OR: [
-          { aggregateType: 'WorkflowExecution', aggregateId: execution.id },
-          ...(taskExecutionIds.length > 0
-            ? [
-                {
-                  aggregateType: 'TaskExecution',
-                  aggregateId: { in: taskExecutionIds },
-                },
-              ]
-            : []),
-        ],
-      },
-      orderBy: { createdAt: 'asc' },
-      select: {
-        id: true,
-        eventType: true,
-        aggregateType: true,
-        aggregateId: true,
-        status: true,
-        attempts: true,
-        lastError: true,
-        createdAt: true,
-        updatedAt: true,
-        publishedAt: true,
-      },
-    });
-
-    return { ...execution, outbox };
+    return this.inspection.get(organizationId, workflowId, executionId, userId);
   }
 }

@@ -132,6 +132,8 @@ describe('ExecutionsService', () => {
         organizationId: 'org-id',
         workflowVersionId: 'version-3',
         status: WorkflowExecutionStatus.PENDING,
+        correlationId: expect.any(String),
+        traceId: expect.any(String),
         input: { orderId: 'order-42' },
       },
       select: expect.any(Object),
@@ -179,6 +181,8 @@ describe('ExecutionsService', () => {
           workflowId: 'workflow-id',
           workflowVersionId: 'version-3',
           workflowExecutionId: 'execution-id',
+          correlationId: expect.any(String),
+          traceId: expect.any(String),
         },
       },
     });
@@ -293,12 +297,15 @@ describe('ExecutionsService', () => {
   });
 
   it('returns an execution scoped to the organization and workflow with attempts and outbox rows', async () => {
-    const organizationMember = { findUnique: vi.fn().mockResolvedValue({ id: 'membership-id' }) };
+    const organizationMember = {
+      findUnique: vi.fn().mockResolvedValue({ id: 'membership-id' }),
+    };
     const workflowExecution = {
       findFirst: vi.fn().mockResolvedValue({
         id: 'execution-id',
         organizationId: 'org-id',
         workflowVersionId: 'version-id',
+        workflowVersion: { workflowId: 'workflow-id' },
         status: WorkflowExecutionStatus.COMPLETED,
         taskExecutions: [
           {
@@ -309,9 +316,9 @@ describe('ExecutionsService', () => {
       }),
     };
     const outbox = {
-      findMany: vi.fn().mockResolvedValue([
-        { id: 'outbox-id', status: 'PUBLISHED' },
-      ]),
+      findMany: vi
+        .fn()
+        .mockResolvedValue([{ id: 'outbox-id', status: 'PUBLISHED' }]),
     };
     const prisma = {
       organizationMember,

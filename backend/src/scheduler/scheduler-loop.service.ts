@@ -1,12 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import {
-  toSafeErrorMessage,
-  toSafeErrorName,
-} from '../common/sanitization.js';
+import { toSafeErrorMessage, toSafeErrorName } from '../common/sanitization.js';
 import { WorkflowExecutionStatus } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { runWithObservabilityContext } from '../observability/context.js';
+import { recordSchedulerCycle } from '../observability/metrics.js';
 import { SchedulerService } from './scheduler.service.js';
 
 @Injectable()
@@ -58,11 +57,19 @@ export class SchedulerLoopService {
   }
 
   private async runCycle(): Promise<void> {
+    const started = process.hrtime.bigint();
+    let outcome: 'success' | 'failure' = 'success';
     try {
       await this.initializePendingExecutions();
       await this.dispatchRunningExecutions();
     } catch (error) {
+      outcome = 'failure';
       this.logSchedulerFailure('scheduler_cycle', error);
+    } finally {
+      recordSchedulerCycle(
+        outcome,
+        Number(process.hrtime.bigint() - started) / 1e9,
+      );
     }
   }
 
@@ -76,7 +83,7 @@ export class SchedulerLoopService {
       },
       orderBy: { id: 'asc' },
       take: this.batchSize,
-      select: { id: true },
+      select: { id: true, correlationId: true, traceId: true },
     });
     if (this.pendingCursor && executions.length === 0) {
       this.pendingCursor = undefined;
@@ -84,7 +91,7 @@ export class SchedulerLoopService {
         where: { status: WorkflowExecutionStatus.PENDING },
         orderBy: { id: 'asc' },
         take: this.batchSize,
-        select: { id: true },
+        select: { id: true, correlationId: true, traceId: true },
       });
     }
     this.pendingCursor =
@@ -93,11 +100,26 @@ export class SchedulerLoopService {
         : undefined;
 
     for (const execution of executions) {
-      try {
-        await this.scheduler.initializeExecution(execution.id);
-      } catch (error) {
-        this.logSchedulerFailure('initialize_execution', error, execution.id);
-      }
+      await runWithObservabilityContext(
+        {
+          workflowExecutionId: execution.id,
+          ...(execution.correlationId
+            ? { correlationId: execution.correlationId }
+            : {}),
+          ...(execution.traceId ? { traceId: execution.traceId } : {}),
+        },
+        async () => {
+          try {
+            await this.scheduler.initializeExecution(execution.id);
+          } catch (error) {
+            this.logSchedulerFailure(
+              'initialize_execution',
+              error,
+              execution.id,
+            );
+          }
+        },
+      );
     }
   }
 
@@ -114,7 +136,7 @@ export class SchedulerLoopService {
       },
       orderBy: { id: 'asc' },
       take: this.batchSize,
-      select: { id: true },
+      select: { id: true, correlationId: true, traceId: true },
     });
     if (this.runningCursor && executions.length === 0) {
       this.runningCursor = undefined;
@@ -129,7 +151,7 @@ export class SchedulerLoopService {
         },
         orderBy: { id: 'asc' },
         take: this.batchSize,
-        select: { id: true },
+        select: { id: true, correlationId: true, traceId: true },
       });
     }
     this.runningCursor =
@@ -138,11 +160,26 @@ export class SchedulerLoopService {
         : undefined;
 
     for (const execution of executions) {
-      try {
-        await this.scheduler.reconcileExecution(execution.id);
-      } catch (error) {
-        this.logSchedulerFailure('reconcile_execution', error, execution.id);
-      }
+      await runWithObservabilityContext(
+        {
+          workflowExecutionId: execution.id,
+          ...(execution.correlationId
+            ? { correlationId: execution.correlationId }
+            : {}),
+          ...(execution.traceId ? { traceId: execution.traceId } : {}),
+        },
+        async () => {
+          try {
+            await this.scheduler.reconcileExecution(execution.id);
+          } catch (error) {
+            this.logSchedulerFailure(
+              'reconcile_execution',
+              error,
+              execution.id,
+            );
+          }
+        },
+      );
     }
   }
 

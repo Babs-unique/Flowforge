@@ -16,15 +16,49 @@ import {
 } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
+  appendWorkflowEvents,
+  type WorkflowEventInput,
+} from '../observability/audit.js';
+import {
+  getObservabilityContext,
+  runWithObservabilityContext,
+} from '../observability/context.js';
+import {
+  recordOutboxLagSeconds,
+  recordOutboxPublication,
+} from '../observability/metrics.js';
+import {
   PAUSED_OUTBOX_DEFER_REASON,
   TASK_EXECUTION_JOB,
   TASK_EXECUTION_QUEUE,
 } from './scheduler.constants.js';
+import {
+  computeOutboxRetryDelayMs,
+  parseOutboxCandidates,
+} from './outbox-publisher.helpers.js';
 
 const OUTBOX_EVENT_TYPE = 'task.execution.dispatch';
 const OUTBOX_LOCK_TIMEOUT_MS = 5 * 60 * 1000;
-const MAX_RETRY_DELAY_MS = 5 * 60 * 1000;
 const DEFAULT_PUBLISH_TIMEOUT_MS = 5000;
+
+interface PendingOutboxPublication {
+  candidate: {
+    id: string;
+    status: OutboxStatus;
+    aggregateId: string;
+    createdAt: Date;
+  };
+  claimedAttempt: number;
+  publishDuration: number;
+  publishedAt: Date;
+  logContext: Record<string, unknown>;
+  taskExecutionId?: string;
+  workflowExecutionId?: string;
+  correlationId?: string;
+  traceId?: string;
+  ackWhere: Prisma.OutboxWhereInput;
+  ackData: Prisma.OutboxUpdateManyMutationInput;
+}
 
 @Injectable()
 export class OutboxPublisherService {
@@ -78,11 +112,16 @@ export class OutboxPublisherService {
     try {
       await this.publishBatch(now);
     } catch (error) {
+      recordOutboxPublication('failed');
+      const context = getObservabilityContext();
       this.logger.error(
         JSON.stringify({
           event: 'outbox.connectivity.failure',
           operation: 'outbox_publish_cycle',
           dependency: 'postgresql',
+          ...(context?.correlationId
+            ? { correlationId: context.correlationId }
+            : {}),
           errorName: toSafeErrorName(error),
           error: toSafeErrorMessage(error, 'Outbox publisher cycle failed'),
         }),
@@ -93,6 +132,11 @@ export class OutboxPublisherService {
   private async publishWithTimeout(
     outboxId: string,
     taskExecutionId: string,
+    metadata: {
+      workflowExecutionId?: string;
+      correlationId?: string;
+      traceId?: string;
+    } = {},
   ): Promise<void> {
     // Redis clients can keep an offline command queued indefinitely while the
     // server is unreachable. Bound each publish attempt so the outbox row is
@@ -111,7 +155,16 @@ export class OutboxPublisherService {
       await Promise.race([
         this.queue.add(
           TASK_EXECUTION_JOB,
-          { taskExecutionId },
+          {
+            taskExecutionId,
+            ...(metadata.workflowExecutionId
+              ? { workflowExecutionId: metadata.workflowExecutionId }
+              : {}),
+            ...(metadata.correlationId
+              ? { correlationId: metadata.correlationId }
+              : {}),
+            ...(metadata.traceId ? { traceId: metadata.traceId } : {}),
+          },
           { jobId: outboxId },
         ),
         timeout,
@@ -144,37 +197,88 @@ export class OutboxPublisherService {
       take: this.batchSize,
     });
 
-    let published = 0;
-    let failed = 0;
-    for (const candidate of candidates) {
-      const payload = candidate.payload as Prisma.JsonObject;
-      const taskExecutionId =
-        typeof payload.taskExecutionId === 'string'
-          ? payload.taskExecutionId
-          : undefined;
+    const parsedCandidates = parseOutboxCandidates(candidates);
 
-      // Pause and cancellation are execution control states. Do not publish
-      // task dispatches while an execution is paused; leave the outbox row
-      // pending so resume can publish it. For terminal/cancelled tasks mark a
-      // stale pending row cancelled instead of queueing useless work.
-      const taskLookup = (
-        this.prisma as unknown as {
-          taskExecution?: {
-            findUnique?: (args: unknown) => Promise<{
+    // Load task/execution statuses for the whole batch in one query instead of
+    // one lookup per outbox record. Partial unit-test mocks that only expose
+    // findUnique keep the previous per-record fallback.
+    const taskLookup = (
+      this.prisma as unknown as {
+        taskExecution?: {
+          findMany?: (args: unknown) => Promise<
+            Array<{
+              id: string;
               status: TaskExecutionStatus;
               workflowExecution: { status: WorkflowExecutionStatus };
-            } | null>;
-          };
-        }
-      ).taskExecution;
-      if (taskExecutionId && typeof taskLookup?.findUnique === 'function') {
-        const task = await taskLookup.findUnique({
-          where: { id: taskExecutionId },
+            }>
+          >;
+          findUnique?: (args: unknown) => Promise<{
+            status: TaskExecutionStatus;
+            workflowExecution: { status: WorkflowExecutionStatus };
+          } | null>;
+        };
+      }
+    ).taskExecution;
+    const taskIds = [
+      ...new Set(
+        parsedCandidates
+          .map((entry) => entry.taskExecutionId)
+          .filter((id): id is string => typeof id === 'string'),
+      ),
+    ];
+    const tasksById = new Map<
+      string,
+      {
+        status: TaskExecutionStatus;
+        workflowExecution: { status: WorkflowExecutionStatus };
+      }
+    >();
+    if (taskIds.length > 0 && typeof taskLookup?.findMany === 'function') {
+      const rows = await taskLookup.findMany({
+        where: { id: { in: taskIds } },
+        select: {
+          id: true,
+          status: true,
+          workflowExecution: { select: { status: true } },
+        },
+      });
+      for (const row of rows) tasksById.set(row.id, row);
+    } else if (
+      taskIds.length > 0 &&
+      typeof taskLookup?.findUnique === 'function'
+    ) {
+      for (const id of taskIds) {
+        const row = await taskLookup.findUnique({
+          where: { id },
           select: {
             status: true,
             workflowExecution: { select: { status: true } },
           },
         });
+        if (row) tasksById.set(id, row);
+      }
+    }
+
+    let published = 0;
+    let failed = 0;
+    const pendingAcknowledgements: PendingOutboxPublication[] = [];
+    for (const {
+      candidate,
+      taskExecutionId,
+      workflowExecutionId,
+      correlationId,
+      traceId,
+      metadata,
+    } of parsedCandidates) {
+      // Pause and cancellation are execution control states. Do not publish
+      // task dispatches while an execution is paused; leave the outbox row
+      // pending so resume can publish it. For terminal/cancelled tasks mark a
+      // stale pending row cancelled instead of queueing useless work.
+      const hasTaskLookup =
+        typeof taskLookup?.findMany === 'function' ||
+        typeof taskLookup?.findUnique === 'function';
+      if (taskExecutionId && hasTaskLookup) {
+        const task = tasksById.get(taskExecutionId) ?? null;
         if (
           task &&
           task.status === TaskExecutionStatus.QUEUED &&
@@ -193,12 +297,13 @@ export class OutboxPublisherService {
                 status: candidate.status,
               },
               data: {
-                nextAttemptAt: new Date(now.getTime() + MAX_RETRY_DELAY_MS),
+                nextAttemptAt: new Date(now.getTime() + 5 * 60 * 1000),
                 lockedAt: null,
                 lastError: PAUSED_OUTBOX_DEFER_REASON,
               },
             });
           }
+          recordOutboxPublication('skipped');
           continue;
         }
         const dispatchable =
@@ -223,6 +328,7 @@ export class OutboxPublisherService {
               },
             });
           }
+          recordOutboxPublication('skipped');
           continue;
         }
       }
@@ -256,17 +362,30 @@ export class OutboxPublisherService {
       });
       if (claim.count !== 1) continue;
       const claimedAttempt = candidate.attempts + 1;
+      const attemptStarted = process.hrtime.bigint();
+      const logContext = {
+        ...(correlationId ? { correlationId } : {}),
+        ...(traceId ? { traceId } : {}),
+        ...(workflowExecutionId ? { workflowExecutionId } : {}),
+        taskExecutionId,
+      };
 
       try {
         if (!taskExecutionId) {
           throw new Error('Outbox payload is missing taskExecutionId');
         }
-        await this.publishWithTimeout(candidate.id, taskExecutionId);
-      } catch (error) {
-        const delay = Math.min(
-          1000 * 2 ** Math.min(claimedAttempt - 1, 18),
-          MAX_RETRY_DELAY_MS,
+        await runWithObservabilityContext(
+          {
+            ...(workflowExecutionId ? { workflowExecutionId } : {}),
+            ...(correlationId ? { correlationId } : {}),
+            ...(traceId ? { traceId } : {}),
+            taskExecutionId,
+          },
+          () =>
+            this.publishWithTimeout(candidate.id, taskExecutionId, metadata),
         );
+      } catch (error) {
+        const delay = computeOutboxRetryDelayMs(claimedAttempt);
         const message = sanitizeFailureText(
           toSafeErrorMessage(error, 'Outbox publication failed'),
           'Outbox publication failed',
@@ -286,13 +405,16 @@ export class OutboxPublisherService {
             lockedAt: null,
           },
         });
+        const failureDuration =
+          Number(process.hrtime.bigint() - attemptStarted) / 1e9;
         if (failureUpdate.count !== 1) {
+          recordOutboxPublication('claim_lost');
           this.logger.warn(
             JSON.stringify({
               event: 'outbox.claim.lost',
               outboxId: candidate.id,
               aggregateId: candidate.aggregateId,
-              taskExecutionId,
+              ...logContext,
               attempt: claimedAttempt,
               operation: 'record_failure',
             }),
@@ -300,6 +422,11 @@ export class OutboxPublisherService {
           continue;
         }
         failed += 1;
+        recordOutboxPublication('failed', failureDuration);
+        recordOutboxLagSeconds(
+          'failed',
+          Math.max(0, (now.getTime() - candidate.createdAt.getTime()) / 1000),
+        );
         this.logger.error(
           JSON.stringify({
             event: 'outbox.publish.failed',
@@ -307,7 +434,7 @@ export class OutboxPublisherService {
             operation: 'queue_publish',
             outboxId: candidate.id,
             aggregateId: candidate.aggregateId,
-            taskExecutionId,
+            ...logContext,
             attempt: claimedAttempt,
             jobId: candidate.id,
             nextRetryAt: new Date(now.getTime() + delay).toISOString(),
@@ -318,63 +445,180 @@ export class OutboxPublisherService {
         continue;
       }
 
+      const publishDuration =
+        Number(process.hrtime.bigint() - attemptStarted) / 1e9;
+      const publishedAt = new Date();
+      const ackWhere = {
+        id: candidate.id,
+        status: OutboxStatus.PROCESSING,
+        lockedAt: claimAt,
+        attempts: claimedAttempt,
+      };
+      const ackData = {
+        status: OutboxStatus.PUBLISHED,
+        publishedAt,
+        lockedAt: null,
+        nextAttemptAt: null,
+        lastError: null,
+      };
+      if (typeof this.prisma.$transaction === 'function') {
+        pendingAcknowledgements.push({
+          candidate,
+          claimedAttempt,
+          publishDuration,
+          publishedAt,
+          logContext,
+          taskExecutionId,
+          workflowExecutionId,
+          correlationId,
+          traceId,
+          ackWhere,
+          ackData,
+        });
+        continue;
+      }
+
       const acknowledgement = await this.prisma.outbox.updateMany({
-        where: {
-          id: candidate.id,
-          status: OutboxStatus.PROCESSING,
-          lockedAt: claimAt,
-          attempts: claimedAttempt,
-        },
-        data: {
-          status: OutboxStatus.PUBLISHED,
-          publishedAt: new Date(),
-          lockedAt: null,
-          nextAttemptAt: null,
-          lastError: null,
-        },
+        where: ackWhere,
+        data: ackData,
       });
       if (acknowledgement.count !== 1) {
-        this.logger.warn(
-          JSON.stringify({
-            event: 'outbox.claim.lost',
-            outboxId: candidate.id,
-            aggregateId: candidate.aggregateId,
-            taskExecutionId,
-            attempt: claimedAttempt,
-            operation: 'acknowledge',
-          }),
-        );
+        this.logClaimLost(candidate, claimedAttempt, logContext, 'acknowledge');
         continue;
       }
       published += 1;
-      if (
-        candidate.status === OutboxStatus.FAILED ||
-        candidate.status === OutboxStatus.PROCESSING
-      ) {
-        this.logger.warn(
-          JSON.stringify({
-            event: 'outbox.publish.recovered',
-            outboxId: candidate.id,
-            aggregateId: candidate.aggregateId,
-            taskExecutionId,
-            attempt: claimedAttempt,
-            previousStatus: candidate.status,
-            jobId: candidate.id,
-          }),
+      this.recordAcknowledgedPublication(
+        candidate,
+        claimedAttempt,
+        publishDuration,
+        now,
+        logContext,
+      );
+    }
+
+    // Acknowledge successful publications and append their history events in
+    // one transaction. Queue jobs were already added with stable job ids; if
+    // this transaction fails, rows remain reclaimable as PROCESSING and are
+    // safely retried by the stale-claim path.
+    if (pendingAcknowledgements.length > 0) {
+      const outcomes = await this.prisma.$transaction(async (transaction) => {
+        const acknowledged: boolean[] = [];
+        const events: WorkflowEventInput[] = [];
+        for (const pending of pendingAcknowledgements) {
+          const update = await transaction.outbox.updateMany({
+            where: pending.ackWhere,
+            data: pending.ackData,
+          });
+          const acked = update.count === 1;
+          acknowledged.push(acked);
+          if (acked && pending.workflowExecutionId && pending.taskExecutionId) {
+            events.push({
+              workflowExecutionId: pending.workflowExecutionId,
+              taskExecutionId: pending.taskExecutionId,
+              eventType: 'task.dispatch_published',
+              payload: {
+                outboxId: pending.candidate.id,
+                attempt: pending.claimedAttempt,
+                jobId: pending.candidate.id,
+                ...(pending.correlationId
+                  ? { correlationId: pending.correlationId }
+                  : {}),
+                ...(pending.traceId ? { traceId: pending.traceId } : {}),
+              },
+              occurredAt: pending.publishedAt,
+            });
+          }
+        }
+        await appendWorkflowEvents(transaction, events);
+        return acknowledged;
+      });
+      for (let index = 0; index < pendingAcknowledgements.length; index += 1) {
+        const pending = pendingAcknowledgements[index]!;
+        if (!outcomes[index]) {
+          this.logClaimLost(
+            pending.candidate,
+            pending.claimedAttempt,
+            pending.logContext,
+            'acknowledge',
+          );
+          continue;
+        }
+        published += 1;
+        this.recordAcknowledgedPublication(
+          pending.candidate,
+          pending.claimedAttempt,
+          pending.publishDuration,
+          now,
+          pending.logContext,
         );
       }
-      this.logger.log(
+    }
+
+    return { published, failed };
+  }
+
+  private logClaimLost(
+    candidate: { id: string; aggregateId: string },
+    claimedAttempt: number,
+    logContext: Record<string, unknown>,
+    operation: 'acknowledge',
+  ): void {
+    recordOutboxPublication('claim_lost');
+    this.logger.warn(
+      JSON.stringify({
+        event: 'outbox.claim.lost',
+        outboxId: candidate.id,
+        aggregateId: candidate.aggregateId,
+        ...logContext,
+        attempt: claimedAttempt,
+        operation,
+      }),
+    );
+  }
+
+  private recordAcknowledgedPublication(
+    candidate: {
+      id: string;
+      status: OutboxStatus;
+      aggregateId: string;
+      createdAt: Date;
+    },
+    claimedAttempt: number,
+    publishDuration: number,
+    now: Date,
+    logContext: Record<string, unknown>,
+  ): void {
+    recordOutboxPublication('published', publishDuration);
+    recordOutboxLagSeconds(
+      'published',
+      Math.max(0, (now.getTime() - candidate.createdAt.getTime()) / 1000),
+    );
+    if (
+      candidate.status === OutboxStatus.FAILED ||
+      candidate.status === OutboxStatus.PROCESSING
+    ) {
+      recordOutboxPublication('recovered');
+      this.logger.warn(
         JSON.stringify({
-          event: 'task.dispatch.published',
+          event: 'outbox.publish.recovered',
           outboxId: candidate.id,
           aggregateId: candidate.aggregateId,
-          taskExecutionId,
+          ...logContext,
           attempt: claimedAttempt,
+          previousStatus: candidate.status,
           jobId: candidate.id,
         }),
       );
     }
-
-    return { published, failed };
+    this.logger.log(
+      JSON.stringify({
+        event: 'task.dispatch.published',
+        outboxId: candidate.id,
+        aggregateId: candidate.aggregateId,
+        ...logContext,
+        attempt: claimedAttempt,
+        jobId: candidate.id,
+      }),
+    );
   }
 }

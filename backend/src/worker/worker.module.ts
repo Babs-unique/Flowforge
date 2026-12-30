@@ -13,6 +13,7 @@ import { TaskHeartbeatService } from './execution/task-heartbeat.service.js';
 import { WorkerIdentityService } from './runtime/worker-identity.service.js';
 import { WorkerProcessor } from './runtime/worker.processor.js';
 import { WorkerShutdownService } from './runtime/worker-shutdown.service.js';
+import { ObservabilityModule } from '../observability/observability.module.js';
 
 @Module({
   // Keep database, queue, and worker registration in Nest modules so their
@@ -29,6 +30,7 @@ import { WorkerShutdownService } from './runtime/worker-shutdown.service.js';
     }),
     BullModule.registerQueue({ name: TASK_EXECUTION_QUEUE }),
     PrismaModule,
+    ObservabilityModule.forRoot('worker'),
   ],
   providers: [
     WorkerProcessor,

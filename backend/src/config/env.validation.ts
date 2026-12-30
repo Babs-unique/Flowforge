@@ -1,6 +1,33 @@
 import { z } from 'zod';
 
 const optionalPort = z.coerce.number().int().min(1).max(65535).optional();
+const healthPort = (fallback: number) =>
+  z.coerce.number().int().min(1).max(65535).default(fallback);
+const booleanFlag = z.preprocess((value) => {
+  if (typeof value !== 'string') return value;
+  const normalized = value.trim().toLowerCase();
+  if (['true', '1', 'yes', 'on'].includes(normalized)) return true;
+  if (['false', '0', 'no', 'off'].includes(normalized)) return false;
+  return value;
+}, z.boolean());
+const observabilityEnvironmentSchema = {
+  TRACING_ENABLED: booleanFlag.default(true),
+  METRICS_ENABLED: booleanFlag.default(true),
+  METRICS_TOKEN: z.string().trim().min(1).optional(),
+  HEALTH_CACHE_TTL_MS: z.coerce
+    .number()
+    .int()
+    .min(250)
+    .max(60_000)
+    .default(5_000),
+  HEALTH_CHECK_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(100)
+    .max(10_000)
+    .default(2_000),
+  HEALTH_HOST: z.string().trim().min(1).optional(),
+};
 const databaseUrl = z
   .string()
   .url()
@@ -91,6 +118,7 @@ export const environmentSchema = z
     COOKIE_DOMAIN: cookieDomain.optional(),
     COOKIE_SAME_SITE: z.enum(['strict', 'lax', 'none']).default('lax'),
     CORS_ORIGINS: corsOrigins,
+    ...observabilityEnvironmentSchema,
   })
   .superRefine((env, context) => {
     if (Boolean(env.OBSERVE_APP_KEY) !== Boolean(env.OBSERVE_APP_SECRET)) {
@@ -173,6 +201,9 @@ export const workerEnvironmentSchema = z
     REDIS_HOST: redisHost,
     REDIS_PORT: redisPort,
     REDIS_PASSWORD: redisPassword,
+    WORKER_HEALTH_PORT: healthPort(3032),
+    HEALTH_HTTP_ENABLED: booleanFlag.default(true),
+    ...observabilityEnvironmentSchema,
   })
   .superRefine((env, context) => {
     if (env.WORKER_HEARTBEAT_INTERVAL_MS >= env.WORKER_LEASE_DURATION_MS) {
@@ -199,6 +230,15 @@ export const schedulerEnvironmentSchema = z.object({
   REDIS_HOST: redisHost,
   REDIS_PORT: redisPort,
   REDIS_PASSWORD: redisPassword,
+  OUTBOX_PUBLISH_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(100)
+    .max(60_000)
+    .default(5_000),
+  SCHEDULER_HEALTH_PORT: healthPort(3031),
+  HEALTH_HTTP_ENABLED: booleanFlag.default(true),
+  ...observabilityEnvironmentSchema,
 });
 
 export function validateEnvironment(environment: Record<string, unknown>) {

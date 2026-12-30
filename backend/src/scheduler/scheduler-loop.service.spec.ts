@@ -32,7 +32,7 @@ describe('SchedulerLoopService', () => {
       where: { status: WorkflowExecutionStatus.PENDING },
       orderBy: { id: 'asc' },
       take: 100,
-      select: { id: true },
+      select: { id: true, correlationId: true, traceId: true },
     });
     expect(scheduler.initializeExecution).toHaveBeenCalledWith(
       'pending-execution',
@@ -48,7 +48,7 @@ describe('SchedulerLoopService', () => {
       },
       orderBy: { id: 'asc' },
       take: 100,
-      select: { id: true },
+      select: { id: true, correlationId: true, traceId: true },
     });
     expect(scheduler.reconcileExecution).toHaveBeenCalledWith(
       'running-execution',

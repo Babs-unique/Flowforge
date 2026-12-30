@@ -29,10 +29,14 @@ function createHarness() {
     status: WorkflowExecutionStatus.PENDING as WorkflowExecutionStatus,
   };
   const transaction = {
-    $queryRaw: vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
-      const sql = strings.join(' ');
-      return sql.includes('FROM "WorkflowExecution"') ? [lockedExecution] : [];
-    }),
+    $queryRaw: vi
+      .fn()
+      .mockImplementation(async (strings: TemplateStringsArray) => {
+        const sql = strings.join(' ');
+        return sql.includes('FROM "WorkflowExecution"')
+          ? [lockedExecution]
+          : [];
+      }),
     workflowExecution: {
       findUnique: vi.fn(),
       updateMany: vi.fn(),
@@ -166,7 +170,10 @@ describe('SchedulerService', () => {
         eventType: 'task.execution.dispatch',
         aggregateType: 'TaskExecution',
         aggregateId: 'dependent-execution',
-        payload: { taskExecutionId: 'dependent-execution' },
+        payload: {
+          taskExecutionId: 'dependent-execution',
+          workflowExecutionId: 'workflow-execution',
+        },
       },
     });
   });
@@ -680,18 +687,20 @@ describe('SchedulerService', () => {
     ]);
     const outbox: unknown[] = [];
     const transaction = {
-      $queryRaw: vi.fn().mockImplementation(async (strings: TemplateStringsArray) =>
-        strings.join(' ').includes('FROM "WorkflowExecution"')
-          ? [
-              {
-                id: 'execution-id',
-                organizationId: 'organization-id',
-                workflowVersionId: 'version-id',
-                status: WorkflowExecutionStatus.RUNNING,
-              },
-            ]
-          : [],
-      ),
+      $queryRaw: vi
+        .fn()
+        .mockImplementation(async (strings: TemplateStringsArray) =>
+          strings.join(' ').includes('FROM "WorkflowExecution"')
+            ? [
+                {
+                  id: 'execution-id',
+                  organizationId: 'organization-id',
+                  workflowVersionId: 'version-id',
+                  status: WorkflowExecutionStatus.RUNNING,
+                },
+              ]
+            : [],
+        ),
       workflowExecution: {
         findUnique: vi.fn().mockResolvedValue({
           status: WorkflowExecutionStatus.RUNNING,
@@ -809,7 +818,10 @@ describe('SchedulerService', () => {
       expect.objectContaining({
         eventType: 'task.execution.dispatch',
         aggregateId: 'exec-b',
-        payload: { taskExecutionId: 'exec-b' },
+        payload: {
+          taskExecutionId: 'exec-b',
+          workflowExecutionId: 'execution-id',
+        },
       }),
     ]);
   });
@@ -822,9 +834,7 @@ describe('SchedulerService', () => {
     });
     transaction.taskExecution.findMany.mockImplementation(
       async ({ where }: { where?: { status?: TaskExecutionStatus } }) =>
-        where?.status
-          ? []
-          : [{ status: TaskExecutionStatus.QUEUED }],
+        where?.status ? [] : [{ status: TaskExecutionStatus.QUEUED }],
     );
     transaction.$queryRaw.mockImplementation(
       async (strings: TemplateStringsArray) => {
@@ -915,23 +925,26 @@ describe('SchedulerService', () => {
       status: WorkflowExecutionStatus.RUNNING,
     };
     const transaction = {
-      $queryRaw: vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
-        const sql = strings.join(' ');
-        if (sql.includes('FROM "WorkflowExecution"')) return [lockedExecution];
-        if (sql.includes('ORDER BY te."createdAt"')) return [];
-        if (sql.includes('WITH due AS (')) {
-          taskStatus = TaskExecutionStatus.READY;
-          return [
-            {
-              id: 'retry-task',
-              attemptCount: 1,
-              scheduledRetryAt: new Date('2026-01-01T00:00:00.000Z'),
-              promotedAt: new Date('2026-01-01T00:00:05.000Z'),
-            },
-          ];
-        }
-        return [];
-      }),
+      $queryRaw: vi
+        .fn()
+        .mockImplementation(async (strings: TemplateStringsArray) => {
+          const sql = strings.join(' ');
+          if (sql.includes('FROM "WorkflowExecution"'))
+            return [lockedExecution];
+          if (sql.includes('ORDER BY te."createdAt"')) return [];
+          if (sql.includes('WITH due AS (')) {
+            taskStatus = TaskExecutionStatus.READY;
+            return [
+              {
+                id: 'retry-task',
+                attemptCount: 1,
+                scheduledRetryAt: new Date('2026-01-01T00:00:00.000Z'),
+                promotedAt: new Date('2026-01-01T00:00:05.000Z'),
+              },
+            ];
+          }
+          return [];
+        }),
       workflowExecution: {
         findUnique: vi.fn().mockResolvedValue({
           status: WorkflowExecutionStatus.RUNNING,
@@ -1032,7 +1045,10 @@ describe('SchedulerService', () => {
         eventType: 'task.execution.dispatch',
         aggregateType: 'TaskExecution',
         aggregateId: 'retry-task',
-        payload: { taskExecutionId: 'retry-task' },
+        payload: {
+          taskExecutionId: 'retry-task',
+          workflowExecutionId: 'execution-id',
+        },
       },
     });
   });
@@ -1047,26 +1063,29 @@ describe('SchedulerService', () => {
       status: WorkflowExecutionStatus.RUNNING,
     };
     const transaction = {
-      $queryRaw: vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
-        const sql = strings.join(' ');
-        if (sql.includes('FROM "WorkflowExecution"')) return [lockedExecution];
-        if (sql.includes('ORDER BY te."createdAt"')) {
-          return [
-            {
-              id: 'expired-task',
-              attemptCount: 2,
-              maxAttempts: 2,
-              retryInitialDelaySeconds: 5,
-              retryMaxDelaySeconds: 300,
-              retryBackoffMultiplier: 2,
-              retryJitterRatio: 0,
-              leaseWorkerId: 'worker-a',
-              recoveredAt,
-            },
-          ];
-        }
-        return [];
-      }),
+      $queryRaw: vi
+        .fn()
+        .mockImplementation(async (strings: TemplateStringsArray) => {
+          const sql = strings.join(' ');
+          if (sql.includes('FROM "WorkflowExecution"'))
+            return [lockedExecution];
+          if (sql.includes('ORDER BY te."createdAt"')) {
+            return [
+              {
+                id: 'expired-task',
+                attemptCount: 2,
+                maxAttempts: 2,
+                retryInitialDelaySeconds: 5,
+                retryMaxDelaySeconds: 300,
+                retryBackoffMultiplier: 2,
+                retryJitterRatio: 0,
+                leaseWorkerId: 'worker-a',
+                recoveredAt,
+              },
+            ];
+          }
+          return [];
+        }),
       workflowExecution: {
         findUnique: vi.fn().mockResolvedValue({
           status: WorkflowExecutionStatus.RUNNING,
@@ -1189,11 +1208,14 @@ describe('SchedulerService', () => {
       status: WorkflowExecutionStatus.CANCELLING,
     };
     const transaction = {
-      $queryRaw: vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
-        const sql = strings.join(' ');
-        if (sql.includes('FROM "WorkflowExecution"')) return [lockedExecution];
-        return [];
-      }),
+      $queryRaw: vi
+        .fn()
+        .mockImplementation(async (strings: TemplateStringsArray) => {
+          const sql = strings.join(' ');
+          if (sql.includes('FROM "WorkflowExecution"'))
+            return [lockedExecution];
+          return [];
+        }),
       workflowExecution: {
         findUnique: vi.fn().mockResolvedValue({
           status: WorkflowExecutionStatus.CANCELLED,
@@ -1307,11 +1329,14 @@ describe('SchedulerService', () => {
       status: WorkflowExecutionStatus.CANCELLING,
     };
     const transaction = {
-      $queryRaw: vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
-        const sql = strings.join(' ');
-        if (sql.includes('FROM "WorkflowExecution"')) return [lockedExecution];
-        return [];
-      }),
+      $queryRaw: vi
+        .fn()
+        .mockImplementation(async (strings: TemplateStringsArray) => {
+          const sql = strings.join(' ');
+          if (sql.includes('FROM "WorkflowExecution"'))
+            return [lockedExecution];
+          return [];
+        }),
       workflowExecution: {
         findUnique: vi.fn(),
         updateMany: vi.fn(),

@@ -108,6 +108,12 @@ describe('environment configuration', () => {
       WORKER_SHUTDOWN_GRACE_PERIOD_MS: 30_000,
       WORKER_LEASE_DURATION_MS: 30_000,
       WORKER_HEARTBEAT_INTERVAL_MS: 10_000,
+      WORKER_HEALTH_PORT: 3032,
+      HEALTH_HTTP_ENABLED: true,
+      TRACING_ENABLED: true,
+      METRICS_ENABLED: true,
+      HEALTH_CACHE_TTL_MS: 5_000,
+      HEALTH_CHECK_TIMEOUT_MS: 2_000,
     });
     expect(
       workerEnvironmentSchema.safeParse({
@@ -171,6 +177,13 @@ describe('environment configuration', () => {
       SCHEDULER_POLL_INTERVAL_MS: 5_000,
       SCHEDULER_BATCH_SIZE: 100,
       SCHEDULER_SHUTDOWN_GRACE_PERIOD_MS: 30_000,
+      OUTBOX_PUBLISH_TIMEOUT_MS: 5_000,
+      SCHEDULER_HEALTH_PORT: 3031,
+      HEALTH_HTTP_ENABLED: true,
+      TRACING_ENABLED: true,
+      METRICS_ENABLED: true,
+      HEALTH_CACHE_TTL_MS: 5_000,
+      HEALTH_CHECK_TIMEOUT_MS: 2_000,
     });
     expect(
       schedulerEnvironmentSchema.safeParse({
