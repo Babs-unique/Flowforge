@@ -1,5 +1,4 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
 import {
   Prisma,
   TaskAttemptStatus,
@@ -8,7 +7,6 @@ import {
 } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { DependencyService } from '../dependency/dependency.service.js';
-import { evaluateDependencySet } from '../dependency/dependency-evaluator.js';
 import { APPROVAL_GATE_HANDLER_KEY } from '../approvals/approval.constants.js';
 import {
   calculateRetryDelayMs,
@@ -23,10 +21,7 @@ import {
   appendWorkflowEvent,
   appendWorkflowEvents,
 } from '../observability/audit.js';
-import {
-  getObservabilityContext,
-  runWithObservabilityContext,
-} from '../observability/context.js';
+import { runWithObservabilityContext } from '../observability/context.js';
 import {
   recordSchedulerOperation,
   recordTaskTransition,
@@ -38,7 +33,6 @@ import {
   executionContext,
   lockWorkflowExecution,
   type DispatchLog,
-  type LockedWorkflowExecution,
   type SchedulerExecutionContext,
 } from './scheduler-context.js';
 

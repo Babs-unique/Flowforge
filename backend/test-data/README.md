@@ -16,7 +16,9 @@ The script prints all generated resource IDs and writes:
 - `test-data/manual-api.postman_environment.json`
 
 Import the JSON environment into Postman. It contains the local API URL,
-test-account credentials, organization IDs, workflow IDs, and version IDs.
+standalone scheduler/worker health URLs (`schedulerHealthUrl` port `3031` and
+`workerHealthUrl` port `3032` by default), test-account credentials,
+organization IDs, workflow IDs, and version IDs.
 
 ## Test accounts
 
@@ -135,6 +137,14 @@ The collection covers every currently implemented HTTP route:
   conflicting-decision `409`, approved and rejected branch outcomes, cancelled
   waiting-approval cleanup with late-approval `409`, and conditional
   `FAILURE`/`ALWAYS` branches with `SKIPPED` success branch and AND join.
+- Phase 9 observability and inspection: API liveness/readiness/dependency health,
+  scheduler and worker standalone readiness and process-identifying metrics,
+  bounded Prometheus `/metrics` output, execution summary/tasks/attempts/branches/
+  events endpoints, safe worker/lease fields without lease tokens, sanitized
+  event payloads, keyset cursor continuation without duplicates, invalid/unknown
+  cursor and filter validation, and cross-tenant `404` isolation. The Phase 9
+  folder runs last because it inspects the completed Phase 8 branching execution
+  and requires the scheduler and worker health servers running alongside the API.
 
 It also exercises invalid DTOs and UUIDs, authentication failures, membership
 authorization and tenant isolation, cyclic publishing rejection, draft,
@@ -153,7 +163,17 @@ changed.
 
 `noCookieBaseUrl` uses `127.0.0.1` while normal requests use `localhost`, keeping
 the negative-auth requests isolated from Postman's cookie jar for the normal API
-host. Update both URLs if the API runs on a different port or host.
+host. `schedulerHealthUrl` and `workerHealthUrl` point at the standalone health
+servers started by the scheduler and worker processes; update them if
+`SCHEDULER_HEALTH_PORT`, `WORKER_HEALTH_PORT`, or `HEALTH_HOST` differ. Update
+all URLs if the services run on different ports or hosts.
+
+## Phase 9 benchmark data
+
+`npm run benchmark:phase9` runs against a temporary PostgreSQL database and
+isolated Redis/BullMQ queues, then writes local single-process samples to
+`test-data/phase9-benchmarks.json`. Those measurements are comparative
+engineering data, not production SLOs, and are not asserted by unit tests.
 
 ## Example task bodies
 

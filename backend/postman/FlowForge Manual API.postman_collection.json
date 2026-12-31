@@ -144,6 +144,22 @@
     {
       "key": "rotatedRefreshToken",
       "value": ""
+    },
+    {
+      "key": "phase9RootTaskExecutionId",
+      "value": ""
+    },
+    {
+      "key": "phase9EventCursor",
+      "value": ""
+    },
+    {
+      "key": "phase9EventLastId",
+      "value": ""
+    },
+    {
+      "key": "phase9EventLastOccurredAt",
+      "value": ""
     }
   ],
   "item": [
@@ -5533,6 +5549,727 @@
                   "pm.expect(dispatchOutbox.every((item) => item.status === \"PUBLISHED\" && item.attempts >= 1 && item.publishedAt !== null)).to.eql(true);",
                   "",
                   "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "06 - Phase 9 observability, health, metrics, and inspection",
+      "item": [
+        {
+          "name": "Login seeded Owner A for Phase 9 inspection checks",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{ownerAEmail}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/auth/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "const setCookieHeaders = pm.response.headers.all()",
+                  "  .filter((header) => header.key.toLowerCase() === \"set-cookie\")",
+                  "  .map((header) => header.value);",
+                  "function cookieValue(name) {",
+                  "  const header = setCookieHeaders.find((value) => value.startsWith(name + \"=\"));",
+                  "  return header ? header.split(\";\", 1)[0].slice(name.length + 1) : undefined;",
+                  "}",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "pm.expect(data.id).to.be.a(\"string\");",
+                  "});",
+                  "pm.collectionVariables.set(\"workerAccessCookie\", cookieValue(\"flowforge_access\"));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "API liveness is independent of dependency health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/health/live"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"API liveness payload\", () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql(\"ok\");",
+                  "  pm.expect(body.service).to.eql(\"api\");",
+                  "  pm.expect(body.environment).to.be.a(\"string\");",
+                  "  pm.expect(body.pid).to.be.a(\"number\");",
+                  "  pm.expect(body.uptimeSeconds).to.be.a(\"number\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "API readiness reports PostgreSQL dependency health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/health/ready"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"API readiness payload\", () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql(\"ready\");",
+                  "  pm.expect(body.service).to.eql(\"api\");",
+                  "  pm.expect(body.dependencies.status).to.eql(\"ok\");",
+                  "  pm.expect(",
+                  "    body.dependencies.checks.some(",
+                  "      (check) => check.dependency === \"postgresql\" && check.status === \"healthy\",",
+                  "    ),",
+                  "  ).to.eql(true);",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "API dependency health endpoint is structured and bounded",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/health/dependencies"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"API dependency report\", () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql(\"ok\");",
+                  "  pm.expect(body.cached).to.be.a(\"boolean\");",
+                  "  pm.expect(body.checkedAt).to.be.a(\"string\");",
+                  "  pm.expect(body.checks).to.have.length(1);",
+                  "  pm.expect(body.checks[0]).to.include({",
+                  "    dependency: \"postgresql\",",
+                  "    status: \"healthy\",",
+                  "  });",
+                  "  pm.expect(body.checks[0].latencyMs).to.be.a(\"number\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "API metrics expose bounded Prometheus text format",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/metrics"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"API metrics content\", () => {",
+                  "  pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"text/plain\");",
+                  "  pm.expect(pm.response.headers.get(\"Cache-Control\")).to.eql(\"no-store\");",
+                  "  const text = pm.response.text();",
+                  "  pm.expect(text).to.include('service=\"api\"');",
+                  "  pm.expect(text).to.include(\"flowforge_process_uptime_seconds\");",
+                  "  pm.expect(text).to.include(\"flowforge_http_requests_total\");",
+                  "  pm.expect(text).to.include(\"flowforge_dependency_checks_total\");",
+                  "  pm.expect(text).to.not.match(/correlationId|password|authorization/i);",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Scheduler liveness and readiness are served on its health port",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{schedulerHealthUrl}}/health/ready"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Scheduler readiness payload\", () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql(\"ready\");",
+                  "  pm.expect(body.service).to.eql(\"scheduler\");",
+                  "  pm.expect(",
+                  "    body.dependencies.checks.map((check) => check.dependency).sort(),",
+                  "  ).to.eql([\"postgresql\", \"redis\"]);",
+                  "  pm.expect(body.dependencies.checks.every((check) => check.status === \"healthy\")).to.eql(true);",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Scheduler metrics identify the scheduler process",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{schedulerHealthUrl}}/metrics"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Scheduler metrics content\", () => {",
+                  "  const text = pm.response.text();",
+                  "  pm.expect(text).to.include('service=\"scheduler\"');",
+                  "  pm.expect(text).to.include(\"flowforge_process_uptime_seconds\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Worker liveness and readiness are served on its health port",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{workerHealthUrl}}/health/ready"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Worker readiness payload\", () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql(\"ready\");",
+                  "  pm.expect(body.service).to.eql(\"worker\");",
+                  "  pm.expect(",
+                  "    body.dependencies.checks.map((check) => check.dependency).sort(),",
+                  "  ).to.eql([\"postgresql\", \"redis\"]);",
+                  "  pm.expect(body.dependencies.checks.every((check) => check.status === \"healthy\")).to.eql(true);",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Worker metrics identify the worker process",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{workerHealthUrl}}/metrics"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Worker metrics content\", () => {",
+                  "  const text = pm.response.text();",
+                  "  pm.expect(text).to.include('service=\"worker\"');",
+                  "  pm.expect(text).to.include(\"flowforge_process_uptime_seconds\");",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read execution inspection summary with correlation metadata",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{workerBranchingWorkflowId}}/executions/{{workerBranchingExecutionId}}/summary"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "pm.expect(data.id).to.eql(pm.collectionVariables.get(\"workerBranchingExecutionId\"));",
+                  "pm.expect(data.workflowId).to.eql(pm.environment.get(\"workerBranchingWorkflowId\"));",
+                  "pm.expect(data.status).to.eql(\"FAILED\");",
+                  "pm.expect(data.tasks.total).to.eql(5);",
+                  "pm.expect(data.tasks.skipped).to.eql(1);",
+                  "pm.expect(data.tasks.byStatus).to.include({ COMPLETED: 3, FAILED: 1, SKIPPED: 1 });",
+                  "pm.expect(data.attempts.total).to.eql(4);",
+                  "pm.expect(data.approvals.total).to.eql(0);",
+                  "pm.expect(data.correlationId).to.be.a(\"string\");",
+                  "pm.expect(data.traceId).to.be.a(\"string\");",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List paginated execution tasks",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{workerBranchingWorkflowId}}/executions/{{workerBranchingExecutionId}}/tasks?page=1&limit=2"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "pm.expect(data.page).to.eql(1);",
+                  "pm.expect(data.limit).to.eql(2);",
+                  "pm.expect(data.total).to.eql(5);",
+                  "pm.expect(data.totalPages).to.eql(3);",
+                  "pm.expect(data.data).to.have.length(2);",
+                  "pm.expect(data.data.every((task) => task.worker === null || task.worker.leaseToken === undefined)).to.eql(true);",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Filter skipped execution tasks",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{workerBranchingWorkflowId}}/executions/{{workerBranchingExecutionId}}/tasks?status=SKIPPED"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "pm.expect(data.total).to.eql(1);",
+                  "pm.expect(data.data).to.have.length(1);",
+                  "const skipped = data.data[0];",
+                  "pm.expect(skipped.taskDefinition.taskKey).to.eql(\"branch-success\");",
+                  "pm.expect(skipped.status).to.eql(\"SKIPPED\");",
+                  "pm.expect(skipped.attempts.total).to.eql(0);",
+                  "pm.expect(skipped.worker).to.eql(null);",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List all execution tasks and capture the root task ID",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{workerBranchingWorkflowId}}/executions/{{workerBranchingExecutionId}}/tasks?limit=50"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "pm.expect(data.total).to.eql(5);",
+                  "pm.expect(data.data).to.have.length(5);",
+                  "const root = data.data.find((task) => task.taskDefinition.taskKey === \"branch-root\");",
+                  "pm.expect(root).to.exist;",
+                  "pm.collectionVariables.set(\"phase9RootTaskExecutionId\", root.id);",
+                  "const failed = data.data.find((task) => task.taskDefinition.taskKey === \"branch-failure\");",
+                  "pm.expect(failed.worker).to.exist;",
+                  "pm.expect(failed.worker.workerId).to.be.a(\"string\");",
+                  "pm.expect(failed.worker.leaseExpired).to.be.a(\"boolean\");",
+                  "pm.expect(failed.worker).to.not.have.property(\"leaseToken\");",
+                  "pm.expect(failed.lease).to.eql(undefined);",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read task attempts and retry state",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{workerBranchingWorkflowId}}/executions/{{workerBranchingExecutionId}}/tasks/{{phase9RootTaskExecutionId}}/attempts"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "pm.expect(data.executionId).to.eql(pm.collectionVariables.get(\"workerBranchingExecutionId\"));",
+                  "pm.expect(data.task.id).to.eql(pm.collectionVariables.get(\"phase9RootTaskExecutionId\"));",
+                  "pm.expect(data.task.taskDefinition.taskKey).to.eql(\"branch-root\");",
+                  "pm.expect(data.task.status).to.eql(\"FAILED\");",
+                  "pm.expect(data.task.attempts).to.have.length(1);",
+                  "pm.expect(data.task.attempts[0].attemptNumber).to.eql(1);",
+                  "pm.expect(data.task.attempts[0].status).to.eql(\"FAILED\");",
+                  "pm.expect(data.retries).to.eql({",
+                  "  attemptCount: 1,",
+                  "  maxAttempts: 1,",
+                  "  remainingAttempts: 0,",
+                  "  nextRetryAt: null,",
+                  "});",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Inspect skipped branches and dependency conditions",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{workerBranchingWorkflowId}}/executions/{{workerBranchingExecutionId}}/branches"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "pm.expect(data.branches).to.have.length(5);",
+                  "pm.expect(data.skipped).to.have.length(1);",
+                  "pm.expect(data.skipped[0]).to.include({",
+                  "  taskKey: \"branch-success\",",
+                  "  status: \"SKIPPED\",",
+                  "  reason: \"DEPENDENCY_CONDITION_NOT_MET\",",
+                  "});",
+                  "const join = data.branches.find((branch) => branch.taskKey === \"branch-join\");",
+                  "pm.expect(join).to.exist;",
+                  "pm.expect(join.dependencies).to.have.length(2);",
+                  "pm.expect(",
+                  "  join.dependencies.every(",
+                  "    (dependency) =>",
+                  "      dependency.predecessorStatus === \"COMPLETED\" &&",
+                  "      dependency.condition === \"SUCCESS\",",
+                  "  ),",
+                  ").to.eql(true);",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read sanitized execution events and capture keyset cursor",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{workerBranchingWorkflowId}}/executions/{{workerBranchingExecutionId}}/events?limit=2&order=asc"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "pm.expect(data.order).to.eql(\"asc\");",
+                  "pm.expect(data.data).to.have.length(2);",
+                  "pm.expect(data.total).to.be.at.least(4);",
+                  "pm.expect(data.hasMore).to.eql(true);",
+                  "pm.expect(data.nextCursor).to.be.a(\"string\");",
+                  "pm.collectionVariables.set(\"phase9EventCursor\", data.nextCursor);",
+                  "pm.collectionVariables.set(\"phase9EventLastId\", data.data[1].id);",
+                  "pm.collectionVariables.set(\"phase9EventLastOccurredAt\", data.data[1].occurredAt);",
+                  "const serialized = JSON.stringify(data.data);",
+                  "pm.expect(serialized).to.not.match(/password|authorization|apiKey/i);",
+                  "for (const event of data.data) {",
+                  "  pm.expect(event.payload.correlationId).to.be.a(\"string\");",
+                  "  pm.expect(event.payload.traceId).to.be.a(\"string\");",
+                  "}",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Continue execution events with keyset cursor without duplicates",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{workerBranchingWorkflowId}}/executions/{{workerBranchingExecutionId}}/events?limit=2&order=asc&cursor={{phase9EventCursor}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "",
+                  "pm.test(\"Response payload\", () => {",
+                  "const envelope = pm.response.json();",
+                  "pm.expect(envelope.success).to.eql(true);",
+                  "const data = envelope.data;",
+                  "",
+                  "pm.expect(data.data).to.have.length(2);",
+                  "pm.expect(data.data[0].id).to.not.eql(pm.collectionVariables.get(\"phase9EventLastId\"));",
+                  "pm.expect(Date.parse(data.data[0].occurredAt)).to.be.at.least(",
+                  "  Date.parse(pm.collectionVariables.get(\"phase9EventLastOccurredAt\")),",
+                  ");",
+                  "",
+                  "});",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject malformed event cursor",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{workerBranchingWorkflowId}}/executions/{{workerBranchingExecutionId}}/events?cursor=not-a-uuid"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 400\", () => pm.response.to.have.status(400));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject unknown event cursor",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{workerBranchingWorkflowId}}/executions/{{workerBranchingExecutionId}}/events?cursor=00000000-0000-4000-8000-000000000000"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 404\", () => pm.response.to.have.status(404));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject invalid task status filter",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{workerBranchingWorkflowId}}/executions/{{workerBranchingExecutionId}}/tasks?status=NOT_A_STATUS"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 400\", () => pm.response.to.have.status(400));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject oversized task page limit",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{acmeOrganizationId}}/workflows/{{workerBranchingWorkflowId}}/executions/{{workerBranchingExecutionId}}/tasks?limit=500"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 400\", () => pm.response.to.have.status(400));",
+                  "})();"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject cross-tenant execution inspection",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/organizations/{{runOrganizationId}}/workflows/{{workerBranchingWorkflowId}}/executions/{{workerBranchingExecutionId}}/summary"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(() => {",
+                  "pm.test(\"Expected HTTP 404\", () => pm.response.to.have.status(404));",
                   "})();"
                 ]
               }

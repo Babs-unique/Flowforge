@@ -12,6 +12,7 @@ async function bootstrap() {
   // route uses the same cookie, CORS, response, and DTO validation policies.
   const app = await NestFactory.create(AppModule, {
     instrument: ObserveInstrument,
+    bufferLogs: true,
   });
   app.enableShutdownHooks();
   app.get(ObservabilityService).installLogger(app);

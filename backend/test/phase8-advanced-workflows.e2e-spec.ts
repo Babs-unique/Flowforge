@@ -27,10 +27,7 @@ import {
   registerUser,
   type E2eContext,
 } from './e2e/helpers.js';
-import {
-  cleanupOrganizations,
-  cleanupUsers,
-} from './e2e/fixtures.js';
+import { cleanupOrganizations, cleanupUsers } from './e2e/fixtures.js';
 
 interface TaskSeed {
   taskKey: string;
@@ -516,11 +513,9 @@ describe('Phase 8 advanced workflow capabilities', () => {
       apiOrganizationIds,
       apiUserIds,
     );
-    const workflow = await createApiWorkflowFixture(
-      context,
-      organizationId,
-      [{ taskKey: 'control-task' }],
-    );
+    const workflow = await createApiWorkflowFixture(context, organizationId, [
+      { taskKey: 'control-task' },
+    ]);
     const workflowId = workflow.workflowId;
     const executionId = await createApiPendingExecution(
       context,
@@ -543,7 +538,11 @@ describe('Phase 8 advanced workflow capabilities', () => {
     await other.owner.agent.post(`${base}/pause`).expect(404);
     await request(context.app.getHttpServer())
       .post(`${base}/pause`)
-      .set('Origin', process.env.CORS_ORIGINS?.split(',')[0]?.trim() ?? 'http://localhost:3030')
+      .set(
+        'Origin',
+        process.env.CORS_ORIGINS?.split(',')[0]?.trim() ??
+          'http://localhost:3030',
+      )
       .expect(401);
     await owner.agent
       .post(
@@ -561,14 +560,10 @@ describe('Phase 8 advanced workflow capabilities', () => {
     await owner.agent.post(`${base}/resume`).expect(409);
 
     const cancelled = await owner.agent.post(`${base}/cancel`).expect(200);
-    expect(cancelled.body.data.status).toBe(
-      WorkflowExecutionStatus.CANCELLED,
-    );
+    expect(cancelled.body.data.status).toBe(WorkflowExecutionStatus.CANCELLED);
     expect(cancelled.body.data.completedAt).toEqual(expect.any(String));
     const repeated = await owner.agent.post(`${base}/cancel`).expect(200);
-    expect(repeated.body.data.status).toBe(
-      WorkflowExecutionStatus.CANCELLED,
-    );
+    expect(repeated.body.data.status).toBe(WorkflowExecutionStatus.CANCELLED);
     expect(repeated.body.data.completedAt).toBe(
       cancelled.body.data.completedAt,
     );
@@ -781,7 +776,10 @@ describe('Phase 8 advanced workflow capabilities', () => {
     });
     expect(queue.add).toHaveBeenLastCalledWith(
       'execute-task',
-      { taskExecutionId: rootById.id },
+      {
+        taskExecutionId: rootById.id,
+        workflowExecutionId: fixture.workflowExecutionId,
+      },
       { jobId: outbox.id },
     );
     await expect(publisher.publishBatch(now)).resolves.toEqual({
@@ -824,11 +822,7 @@ describe('Phase 8 advanced workflow capabilities', () => {
     await expect(
       scheduler.reconcileExecution(fixture.workflowExecutionId),
     ).resolves.toBe(WorkflowExecutionStatus.RUNNING);
-    const dependent = await findTask(
-      schedulerClient,
-      fixture,
-      'dependent',
-    );
+    const dependent = await findTask(schedulerClient, fixture, 'dependent');
     expect(dependent.status).toBe(TaskExecutionStatus.QUEUED);
     const dependentClaim = await worker.claim(dependent.id, 'resumed-worker');
     if (!dependentClaim.claimed) throw new Error('Expected dependent claim');
@@ -906,18 +900,19 @@ describe('Phase 8 advanced workflow capabilities', () => {
       fixture.workflowExecutionId,
       ownerId,
     );
-    expect(
-      (await findTask(clientA, fixture, 'second')).status,
-    ).toBe(TaskExecutionStatus.READY);
+    expect((await findTask(clientA, fixture, 'second')).status).toBe(
+      TaskExecutionStatus.READY,
+    );
     await scheduler.reconcileExecution(fixture.workflowExecutionId);
     const second = await findTask(clientA, fixture, 'second');
     expect(second.status).toBe(TaskExecutionStatus.QUEUED);
     await expect(
       worker.claim(second.id, 'paused-finisher'),
     ).resolves.toMatchObject({ claimed: true });
-    await expect(
-      worker.claim(second.id, 'paused-finisher'),
-    ).resolves.toEqual({ claimed: false, reason: 'task-not-claimable' });
+    await expect(worker.claim(second.id, 'paused-finisher')).resolves.toEqual({
+      claimed: false,
+      reason: 'task-not-claimable',
+    });
     await expect(
       clientB.taskAttempt.count({
         where: { taskExecutionId: second.id },
@@ -930,11 +925,7 @@ describe('Phase 8 advanced workflow capabilities', () => {
     const clientB = trackClient(createClient());
     const fixture = await trackFixture(
       clientA,
-      [
-        { taskKey: 'active' },
-        { taskKey: 'queued' },
-        { taskKey: 'blocked' },
-      ],
+      [{ taskKey: 'active' }, { taskKey: 'queued' }, { taskKey: 'blocked' }],
       [{ predecessor: 'active', dependent: 'blocked' }],
     );
     const ownerId = await createOwner(
@@ -1012,9 +1003,10 @@ describe('Phase 8 advanced workflow capabilities', () => {
     });
     expect(activeOutbox.status).toBe('CANCELLED');
 
-    await expect(
-      worker.claim(queued.id, 'cancel-worker'),
-    ).resolves.toEqual({ claimed: false, reason: 'task-not-claimable' });
+    await expect(worker.claim(queued.id, 'cancel-worker')).resolves.toEqual({
+      claimed: false,
+      reason: 'task-not-claimable',
+    });
     await expect(
       worker.complete(
         active.id,
@@ -1093,7 +1085,12 @@ describe('Phase 8 advanced workflow capabilities', () => {
     ).resolves.toBe(true);
     const cancelledTask = await clientA.taskExecution.findUniqueOrThrow({
       where: { id: task.id },
-      select: { status: true, attemptCount: true, nextRetryAt: true, error: true },
+      select: {
+        status: true,
+        attemptCount: true,
+        nextRetryAt: true,
+        error: true,
+      },
     });
     expect(cancelledTask).toMatchObject({
       status: TaskExecutionStatus.CANCELLED,
@@ -1263,16 +1260,8 @@ describe('Phase 8 advanced workflow capabilities', () => {
       scheduler.reconcileExecution(fixture.workflowExecutionId),
     ).resolves.toBe(WorkflowExecutionStatus.RUNNING);
 
-    const successBranch = await findTask(
-      clientA,
-      fixture,
-      'success-branch',
-    );
-    const failureBranch = await findTask(
-      clientA,
-      fixture,
-      'failure-branch',
-    );
+    const successBranch = await findTask(clientA, fixture, 'success-branch');
+    const failureBranch = await findTask(clientA, fixture, 'failure-branch');
     const alwaysBranch = await findTask(clientA, fixture, 'always-branch');
     const joined = await findTask(clientA, fixture, 'joined');
     const cascade = await findTask(clientA, fixture, 'skipped-cascade');
@@ -1306,10 +1295,7 @@ describe('Phase 8 advanced workflow capabilities', () => {
       worker.claim(failureBranch.id, 'branch-worker'),
     ).resolves.toEqual({ claimed: false, reason: 'task-not-claimable' });
 
-    const alwaysClaim = await worker.claim(
-      alwaysBranch.id,
-      'branch-worker',
-    );
+    const alwaysClaim = await worker.claim(alwaysBranch.id, 'branch-worker');
     if (!alwaysClaim.claimed) throw new Error('Expected always claim');
     await expect(
       worker.complete(
@@ -1326,10 +1312,7 @@ describe('Phase 8 advanced workflow capabilities', () => {
       TaskExecutionStatus.BLOCKED,
     );
 
-    const successClaim = await worker.claim(
-      successBranch.id,
-      'branch-worker',
-    );
+    const successClaim = await worker.claim(successBranch.id, 'branch-worker');
     if (!successClaim.claimed) throw new Error('Expected success claim');
     await expect(
       worker.complete(
@@ -1413,23 +1396,15 @@ describe('Phase 8 advanced workflow capabilities', () => {
     await expect(
       scheduler.reconcileExecution(fixture.workflowExecutionId),
     ).resolves.toBe(WorkflowExecutionStatus.RUNNING);
-    const successBranch = await findTask(
-      clientA,
-      fixture,
-      'success-branch',
-    );
-    const failureBranch = await findTask(
-      clientA,
-      fixture,
-      'failure-branch',
-    );
+    const successBranch = await findTask(clientA, fixture, 'success-branch');
+    const failureBranch = await findTask(clientA, fixture, 'failure-branch');
     const alwaysBranch = await findTask(clientA, fixture, 'always-branch');
     expect(successBranch.status).toBe(TaskExecutionStatus.SKIPPED);
     expect(failureBranch.status).toBe(TaskExecutionStatus.QUEUED);
     expect(alwaysBranch.status).toBe(TaskExecutionStatus.QUEUED);
-    expect(
-      (await findTask(clientA, fixture, 'failure-cascade')).status,
-    ).toBe(TaskExecutionStatus.BLOCKED);
+    expect((await findTask(clientA, fixture, 'failure-cascade')).status).toBe(
+      TaskExecutionStatus.BLOCKED,
+    );
 
     const failureClaim = await worker.claim(
       failureBranch.id,
@@ -1549,9 +1524,9 @@ describe('Phase 8 advanced workflow capabilities', () => {
     const schedulerClient = trackClient(createClient());
     const scheduler = createScheduler(schedulerClient);
     await scheduler.initializeExecution(executionId);
-    await expect(
-      scheduler.reconcileExecution(executionId),
-    ).resolves.toBe(WorkflowExecutionStatus.RUNNING);
+    await expect(scheduler.reconcileExecution(executionId)).resolves.toBe(
+      WorkflowExecutionStatus.RUNNING,
+    );
     const gate = await schedulerClient.taskExecution.findFirstOrThrow({
       where: {
         workflowExecutionId: executionId,
@@ -1592,12 +1567,8 @@ describe('Phase 8 advanced workflow capabilities', () => {
         },
       },
     });
-    await member.agent
-      .get(`${base}/approvals?status=PENDING`)
-      .expect(200);
-    await member.agent
-      .get(`${base}/approvals?status=NOT_A_STATUS`)
-      .expect(400);
+    await member.agent.get(`${base}/approvals?status=PENDING`).expect(200);
+    await member.agent.get(`${base}/approvals?status=NOT_A_STATUS`).expect(400);
     await other.owner.agent.get(`${base}/approvals`).expect(404);
     await request(context.app.getHttpServer())
       .get(`${base}/approvals`)
@@ -1644,9 +1615,9 @@ describe('Phase 8 advanced workflow capabilities', () => {
       decidedByUserId: owner.id,
       decisionComment: 'Looks good',
     });
-    await expect(
-      scheduler.reconcileExecution(executionId),
-    ).resolves.toBe(WorkflowExecutionStatus.PAUSED);
+    await expect(scheduler.reconcileExecution(executionId)).resolves.toBe(
+      WorkflowExecutionStatus.PAUSED,
+    );
 
     await owner.agent.post(`${base}/resume`).expect(200);
     const tasks = await schedulerClient.taskExecution.findMany({
@@ -1658,9 +1629,9 @@ describe('Phase 8 advanced workflow capabilities', () => {
     expect(byKey('approved-next')?.status).toBe(TaskExecutionStatus.READY);
     expect(byKey('always-next')?.status).toBe(TaskExecutionStatus.READY);
     expect(byKey('rejected-next')?.status).toBe(TaskExecutionStatus.SKIPPED);
-    await expect(
-      scheduler.reconcileExecution(executionId),
-    ).resolves.toBe(WorkflowExecutionStatus.RUNNING);
+    await expect(scheduler.reconcileExecution(executionId)).resolves.toBe(
+      WorkflowExecutionStatus.RUNNING,
+    );
     const worker = createWorkerService(schedulerClient);
     const approvalWorkerId = `approval-worker-${randomUUID()}`;
     apiWorkerIds.push(approvalWorkerId);
@@ -1683,9 +1654,9 @@ describe('Phase 8 advanced workflow capabilities', () => {
         ),
       ).resolves.toBe(true);
     }
-    await expect(
-      scheduler.reconcileExecution(executionId),
-    ).resolves.toBe(WorkflowExecutionStatus.COMPLETED);
+    await expect(scheduler.reconcileExecution(executionId)).resolves.toBe(
+      WorkflowExecutionStatus.COMPLETED,
+    );
   }, 30_000);
 
   it('rejects approval gates, skips SUCCESS branches, runs FAILURE branches, and fails the workflow without retries', async () => {
@@ -1784,9 +1755,9 @@ describe('Phase 8 advanced workflow capabilities', () => {
     await expect(
       schedulerClient.outbox.count({ where: { aggregateId: gate.id } }),
     ).resolves.toBe(0);
-    await expect(
-      scheduler.reconcileExecution(executionId),
-    ).resolves.toBe(WorkflowExecutionStatus.RUNNING);
+    await expect(scheduler.reconcileExecution(executionId)).resolves.toBe(
+      WorkflowExecutionStatus.RUNNING,
+    );
     const worker = createWorkerService(schedulerClient);
     const successNext = await schedulerClient.taskExecution.findFirstOrThrow({
       where: {
@@ -1802,23 +1773,21 @@ describe('Phase 8 advanced workflow capabilities', () => {
       },
       select: { id: true, status: true },
     });
-    const failureCascade =
-      await schedulerClient.taskExecution.findFirstOrThrow({
+    const failureCascade = await schedulerClient.taskExecution.findFirstOrThrow(
+      {
         where: {
           workflowExecutionId: executionId,
           taskDefinitionId: workflow.taskKeys['failure-cascade'],
         },
         select: { id: true, status: true },
-      });
+      },
+    );
     expect(successNext.status).toBe(TaskExecutionStatus.SKIPPED);
     expect(failureNext.status).toBe(TaskExecutionStatus.QUEUED);
     expect(failureCascade.status).toBe(TaskExecutionStatus.BLOCKED);
     const rejectWorkerId = `reject-worker-${randomUUID()}`;
     apiWorkerIds.push(rejectWorkerId);
-    const failureClaim = await worker.claim(
-      failureNext.id,
-      rejectWorkerId,
-    );
+    const failureClaim = await worker.claim(failureNext.id, rejectWorkerId);
     if (!failureClaim.claimed) throw new Error('Expected failure branch claim');
     await expect(
       worker.complete(
@@ -1828,9 +1797,9 @@ describe('Phase 8 advanced workflow capabilities', () => {
         rejectWorkerId,
       ),
     ).resolves.toBe(true);
-    await expect(
-      scheduler.reconcileExecution(executionId),
-    ).resolves.toBe(WorkflowExecutionStatus.RUNNING);
+    await expect(scheduler.reconcileExecution(executionId)).resolves.toBe(
+      WorkflowExecutionStatus.RUNNING,
+    );
     const cascade = await schedulerClient.taskExecution.findUniqueOrThrow({
       where: { id: failureCascade.id },
       select: { id: true, status: true },
@@ -1846,9 +1815,9 @@ describe('Phase 8 advanced workflow capabilities', () => {
         rejectWorkerId,
       ),
     ).resolves.toBe(true);
-    await expect(
-      scheduler.reconcileExecution(executionId),
-    ).resolves.toBe(WorkflowExecutionStatus.FAILED);
+    await expect(scheduler.reconcileExecution(executionId)).resolves.toBe(
+      WorkflowExecutionStatus.FAILED,
+    );
     await expect(
       schedulerClient.taskExecution.findUniqueOrThrow({
         where: { id: failureNext.id },
@@ -1863,16 +1832,20 @@ describe('Phase 8 advanced workflow capabilities', () => {
   it('serializes conflicting approval decisions, keeps first decision immutable, and blocks late decisions after cancellation', async () => {
     const clientA = trackClient(createClient());
     const clientB = trackClient(createClient());
-    const fixture = await trackFixture(clientA, [
-      { taskKey: 'gate', handlerKey: 'approval.gate', maxAttempts: 1 },
-      { taskKey: 'next' },
-    ], [
-      {
-        predecessor: 'gate',
-        dependent: 'next',
-        condition: DependencyCondition.SUCCESS,
-      },
-    ]);
+    const fixture = await trackFixture(
+      clientA,
+      [
+        { taskKey: 'gate', handlerKey: 'approval.gate', maxAttempts: 1 },
+        { taskKey: 'next' },
+      ],
+      [
+        {
+          predecessor: 'gate',
+          dependent: 'next',
+          condition: DependencyCondition.SUCCESS,
+        },
+      ],
+    );
     const ownerId = await createOwner(
       clientA,
       fixture.organizationId,
@@ -1907,8 +1880,11 @@ describe('Phase 8 advanced workflow capabilities', () => {
       ),
     ]);
     const fulfilled = results.filter(
-      (result): result is PromiseFulfilledResult<Awaited<ReturnType<ApprovalsService['approve']>>> =>
-        result.status === 'fulfilled',
+      (
+        result,
+      ): result is PromiseFulfilledResult<
+        Awaited<ReturnType<ApprovalsService['approve']>>
+      > => result.status === 'fulfilled',
     );
     const rejected = results.filter(
       (result): result is PromiseRejectedResult => result.status === 'rejected',
@@ -1962,16 +1938,20 @@ describe('Phase 8 advanced workflow capabilities', () => {
           );
     expect(repeated.decisionComment).toBe(finalApproval.decisionComment);
 
-    const cancelFixture = await trackFixture(clientA, [
-      { taskKey: 'gate', handlerKey: 'approval.gate', maxAttempts: 1 },
-      { taskKey: 'next' },
-    ], [
-      {
-        predecessor: 'gate',
-        dependent: 'next',
-        condition: DependencyCondition.SUCCESS,
-      },
-    ]);
+    const cancelFixture = await trackFixture(
+      clientA,
+      [
+        { taskKey: 'gate', handlerKey: 'approval.gate', maxAttempts: 1 },
+        { taskKey: 'next' },
+      ],
+      [
+        {
+          predecessor: 'gate',
+          dependent: 'next',
+          condition: DependencyCondition.SUCCESS,
+        },
+      ],
+    );
     const cancelOwner = await createOwner(
       clientA,
       cancelFixture.organizationId,

@@ -276,7 +276,10 @@ describe('Phase 7 retries, recovery, idempotency, and outage handling', () => {
 
   async function trackFixture(
     client: PrismaClient,
-    ...args: Parameters<typeof createFixture> extends [PrismaClient, ...infer Rest]
+    ...args: Parameters<typeof createFixture> extends [
+      PrismaClient,
+      ...infer Rest,
+    ]
       ? Rest
       : never
   ): Promise<Fixture> {
@@ -434,9 +437,10 @@ describe('Phase 7 retries, recovery, idempotency, and outage handling', () => {
       attemptCount: 1,
       nextRetryAt: expect.any(Date),
     });
-    await expect(
-      serviceA.claim(taskExecutionId, workerB),
-    ).resolves.toEqual({ claimed: false, reason: 'task-not-claimable' });
+    await expect(serviceA.claim(taskExecutionId, workerB)).resolves.toEqual({
+      claimed: false,
+      reason: 'task-not-claimable',
+    });
     await expect(
       clientA.outbox.count({ where: { aggregateId: taskExecutionId } }),
     ).resolves.toBe(outboxBefore);
@@ -843,9 +847,10 @@ describe('Phase 7 retries, recovery, idempotency, and outage handling', () => {
     await expect(
       clientA.taskAttempt.count({ where: { taskExecutionId } }),
     ).resolves.toBe(1);
-    await expect(
-      serviceC.claim(taskExecutionId, workerB),
-    ).resolves.toEqual({ claimed: false, reason: 'task-not-claimable' });
+    await expect(serviceC.claim(taskExecutionId, workerB)).resolves.toEqual({
+      claimed: false,
+      reason: 'task-not-claimable',
+    });
     await expect(
       clientA.taskAttempt.count({ where: { taskExecutionId } }),
     ).resolves.toBe(1);
@@ -915,7 +920,7 @@ describe('Phase 7 retries, recovery, idempotency, and outage handling', () => {
     });
     expect(queue.add).toHaveBeenLastCalledWith(
       'execute-task',
-      { taskExecutionId },
+      { taskExecutionId, workflowExecutionId: fixture.workflowExecutionId },
       { jobId: outbox.id },
     );
     await expect(
@@ -950,12 +955,13 @@ describe('Phase 7 retries, recovery, idempotency, and outage handling', () => {
     `;
     const recoveryQueue = { add: vi.fn().mockResolvedValue({}) };
     const recoveryPublisher = createPublisher(client, recoveryQueue);
-    await expect(
-      recoveryPublisher.publishBatch(new Date()),
-    ).resolves.toEqual({ published: 1, failed: 0 });
+    await expect(recoveryPublisher.publishBatch(new Date())).resolves.toEqual({
+      published: 1,
+      failed: 0,
+    });
     expect(recoveryQueue.add).toHaveBeenCalledWith(
       'execute-task',
-      { taskExecutionId },
+      { taskExecutionId, workflowExecutionId: fixture.workflowExecutionId },
       { jobId: outbox.id },
     );
     await expect(
@@ -1119,12 +1125,7 @@ describe('Phase 7 retries, recovery, idempotency, and outage handling', () => {
       attemptCount: 1,
     });
     await expect(
-      service.complete(
-        taskExecutionId,
-        claim.attempt,
-        { late: true },
-        workerA,
-      ),
+      service.complete(taskExecutionId, claim.attempt, { late: true }, workerA),
     ).resolves.toBe(false);
     await expect(
       service.heartbeat(taskExecutionId, claim.attempt, workerA),

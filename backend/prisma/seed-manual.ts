@@ -448,7 +448,8 @@ async function main() {
       {
         taskKey: 'branch-root',
         name: 'Branch Root',
-        description: 'Fails terminally so failure and always branches are selected.',
+        description:
+          'Fails terminally so failure and always branches are selected.',
         handlerKey: 'example.fail',
         configuration: { expect: 'failure' },
         timeoutSeconds: 30,
@@ -475,7 +476,8 @@ async function main() {
       {
         taskKey: 'branch-always',
         name: 'Branch Always',
-        description: 'ALWAYS branch selected after any terminal predecessor outcome.',
+        description:
+          'ALWAYS branch selected after any terminal predecessor outcome.',
         handlerKey: 'example.echo',
         configuration: { message: 'always-selected', sequence: 7 },
         timeoutSeconds: 30,
@@ -484,7 +486,8 @@ async function main() {
       {
         taskKey: 'branch-join',
         name: 'Branch Join',
-        description: 'AND join that runs only after both selected branches complete.',
+        description:
+          'AND join that runs only after both selected branches complete.',
         handlerKey: 'example.echo',
         configuration: { message: 'join-completed', sequence: 8 },
         timeoutSeconds: 30,
@@ -528,6 +531,8 @@ async function main() {
   const environmentValues = Object.entries({
     baseUrl: 'http://localhost:3030',
     noCookieBaseUrl: 'http://127.0.0.1:3030',
+    schedulerHealthUrl: 'http://127.0.0.1:3031',
+    workerHealthUrl: 'http://127.0.0.1:3032',
     ownerAEmail: ownerA.email,
     memberAEmail: memberA.email,
     ownerBEmail: ownerB.email,
@@ -772,7 +777,11 @@ async function ensureTasks(version, specs, dependencies = []) {
   if (dependencies.length > 0) {
     await prisma.taskDependency.createMany({
       data: dependencies.map(
-        ([predecessor, dependent, condition = DependencyCondition.SUCCESS]) => ({
+        ([
+          predecessor,
+          dependent,
+          condition = DependencyCondition.SUCCESS,
+        ]) => ({
           workflowVersionId: version.id,
           predecessorTaskId: byKey.get(predecessor).id,
           dependentTaskId: byKey.get(dependent).id,

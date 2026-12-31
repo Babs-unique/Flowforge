@@ -243,9 +243,11 @@ export class ExecutionInspectionService {
       },
     });
 
+    const { approvalRequests, workflowVersion, ...executionFields } = execution;
     return {
-      ...execution,
-      workflowId: execution.workflowVersion.workflowId,
+      ...executionFields,
+      workflowId: workflowVersion.workflowId,
+      approvals: approvalRequests,
       taskExecutions: execution.taskExecutions.map((task) => ({
         ...task,
         lease: task.lease
@@ -587,7 +589,7 @@ export class ExecutionInspectionService {
     }
     const where: Prisma.WorkflowEventWhereInput = {
       workflowExecutionId: executionId,
-      ...(cursorFilter ?? {}),
+      ...cursorFilter,
     };
     const [rows, total] = await Promise.all([
       this.prisma.workflowEvent.findMany({

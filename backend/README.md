@@ -159,7 +159,7 @@ state or Redis, for coordination:
     conditional updates, and the durable outbox.
 11. A retry is not dispatched until PostgreSQL time reaches `nextRetryAt`.
     Retries reuse the task lifecycle `RUNNING -> RETRY_WAIT -> READY -> QUEUED
-    -> RUNNING`, and a scheduler promotes due retries and creates the dispatch
+-> RUNNING`, and a scheduler promotes due retries and creates the dispatch
     outbox row in the same transaction as the workflow row lock.
 12. PostgreSQL remains the authority for workflow aggregation and conditional
     branching. `RETRY_WAIT`, `READY`, `QUEUED`, `RUNNING`, `WAITING_APPROVAL`,
@@ -479,6 +479,114 @@ payload-based conditions); skipped tasks are terminal and cannot be manually
 re-run through an API; and there is no bulk approval or notification delivery
 beyond REST listing and events.
 
+## Observability and performance (Phase 9)
+
+Phase 9 adds local, dependency-light observability to the existing API,
+scheduler, and worker processes. It does not change the Phase 3-8 execution
+authority: PostgreSQL remains the source of truth, BullMQ remains transport,
+and telemetry failures are caught so they cannot fail business operations.
+The migration `20261230120000_phase9_observability` only adds nullable
+`WorkflowExecution.correlationId` and `traceId` columns plus composite
+`WorkflowEvent` indexes on `(workflowExecutionId, occurredAt, id)` and
+`(workflowExecutionId, eventType, occurredAt, id)`.
+
+### Structured logging and correlation
+
+All three processes emit JSON-compatible structured logs with `timestamp`,
+`severity`, `service`, `environment`, request/`correlationId`, trace/`spanId`,
+and optional workflow/task/attempt/worker IDs and `errorCategory`/`errorCode`.
+Strings are bounded and sensitive keys/values are redacted; legacy Nest log
+messages are normalized into the same shape. Successful probe requests for
+`/health*` and `/metrics` do not emit access-log noise, though they are still
+counted in metrics.
+
+The API accepts or generates `x-request-id`, `x-correlation-id`, and W3C
+`traceparent` headers. Creation persists the execution's `correlationId` and
+`traceId`; scheduler initialization/dispatch, transactional outbox rows,
+BullMQ jobs (`{ taskExecutionId, workflowExecutionId, correlationId, traceId }`),
+worker claims/attempts, retries, and lease recovery carry the same logical
+context. Lifecycle `WorkflowEvent` rows store correlation/trace metadata in
+their payload transactionally. W3C `traceparent` values can be propagated and
+lightweight spans can be exported through a pluggable `SpanExporter`; the
+default is a no-op exporter, so no paid tracing service is required. The
+tracing context is optional and degrades to no-ops on failure.
+
+### Execution history and inspection APIs
+
+`WorkflowEvent` remains the durable execution history and is written in the
+same transactions as state transitions. Events are ordered deterministically
+and exposed with limit/page/cursor pagination; keyset cursors use the event ID
+and reject malformed or unknown cursors. Payloads are sanitized before
+persistence/read so secrets, tokens, headers, and oversized fields are not
+exposed.
+
+Tenant-isolated inspection endpoints live under the existing execution route
+and use fixed batched queries rather than per-task/per-event N+1 reads:
+
+- `GET /organizations/:organizationId/workflows/:workflowId/executions/:executionId/summary`
+- `GET .../executions/:executionId/tasks?page=1&limit=50&status=RUNNING`
+- `GET .../executions/:executionId/tasks/:taskExecutionId/attempts`
+- `GET .../executions/:executionId/branches`
+- `GET .../executions/:executionId/events?page=1&limit=50&order=asc&cursor=<eventId>`
+
+Summaries aggregate task/attempt/approval/retry/skip state and correlation
+metadata. Task reads expose safe worker and lease status (worker ID/status,
+heartbeat, expiry, fencing token as a string) but never lease tokens or raw
+payloads. Branch reads show skip reasons and dependency condition outcomes.
+Every operation first enforces organization membership and workflow/execution
+scoping, returning `404` for another tenant's records.
+
+### Metrics
+
+`GET /metrics` on the API and on the standalone scheduler/worker health ports
+renders Prometheus text format. Metrics cover HTTP requests, dependency checks,
+workflow/task transitions, scheduler cycles/operations, outbox publication and
+row age, worker jobs/failures, terminal executions, and process up/memory
+state. Labels come from a fixed allowlist (method, route, status class,
+outcome, operation, dependency, process, transition, retry, reason, result),
+and each metric has a bounded series cap with dropped observations counted;
+IDs, payloads, and per-user/task labels are never used. Set `METRICS_TOKEN` to
+require `Authorization: Bearer <token>` or `x-metrics-token`, or set
+`METRICS_ENABLED=false` to return `404`. Scrape each process separately; this
+is not a cross-replica aggregation layer.
+
+### Health, readiness, and shutdown
+
+The API serves `/health/live` (alias `/health/liveness`), `/health/ready`
+(alias `/health/readiness`), `/health/dependencies` (alias `/health/deps`),
+and `/health`. The scheduler and worker serve the same health/metrics routes on
+standalone ports (`SCHEDULER_HEALTH_PORT`, default `3031`; `WORKER_HEALTH_PORT`,
+default `3032`; disabled with `HEALTH_HTTP_ENABLED=false`; host overridden with
+`HEALTH_HOST`). Liveness is independent of external dependencies and remains
+`200` during graceful shutdown, while readiness returns `503` when shutting
+down or when a dependency check fails. Dependency checks cache results for
+`HEALTH_CACHE_TTL_MS`, use a timeout of `HEALTH_CHECK_TIMEOUT_MS`, and are
+bounded: the API checks PostgreSQL; the scheduler and worker check PostgreSQL
+and Redis. Failures return structured degraded reports without exposing stack
+traces or credentials. Shutdown hooks mark readiness draining before process
+exit.
+
+### Performance checks
+
+`npm run benchmark:phase9` runs the repeatable benchmark harness in
+`benchmarks/phase9-benchmarks.ts` against a temporary PostgreSQL database
+created and migrated for the run and unique BullMQ queues obliterated
+afterwards. It measures polling, graph builds, execution creation, scheduler
+dispatch/reconciliation, lock contention, outbox publication, BullMQ bulk add,
+inspection query counts, and query plans, and writes
+`test-data/phase9-benchmarks.json`. Results are local single-process samples,
+not production SLOs; unit tests avoid wall-clock thresholds. Phase 9
+optimizations include batched blocked-dependency evaluation, batched
+scheduler READY dispatch/outbox/events, batched outbox row loading and
+transactional publication acknowledgements, and fixed-query inspection reads.
+
+Known Phase 9 limits: metrics and traces are process-local unless scraped or
+exported; the default trace exporter is a no-op; there is no log shipping or
+retention policy; event cursor continuation uses a composite `OR` predicate
+whose query plan may filter rows until a dedicated seek expression is added;
+and observability intentionally avoids payload capture, so debugging relies on
+IDs, sanitized errors, events, and metrics rather than raw task data.
+
 ## Manual API checks
 
 The checked-in Postman collection is generated from
@@ -489,14 +597,19 @@ and `npm run start:worker`, or their `:dev` variants), then run
 `npm run seed:manual` followed by `npm run postman:test` to run the collection
 with Newman. The collection includes a Phase 8 folder covering execution
 pause/resume/cancel, approval gates, approval decisions, and conditional
-branching; it runs before the organization-membership folder removes the seeded
-member fixture, while the API, scheduler, and worker are all live because the
-collection polls scheduler and worker execution outcomes. The environment
-defaults to port `3030`; after seeding, update both `baseUrl` and
-`noCookieBaseUrl` in `test-data/manual-api.postman_environment.json` if the API
-uses a different `PORT`. Keep `localhost` and `127.0.0.1` as distinct hosts so cookie-dependent
-and cookie-isolated checks remain separate. Each run creates fresh temporary
-users, organizations, workflows, and executions, and does not delete them.
+branching, plus a Phase 9 folder covering liveness/readiness/dependency health,
+metrics on all three processes, execution summary/tasks/attempts/branches/events
+inspection, cursor pagination, sanitization, validation, and tenant isolation.
+It runs while the API, scheduler, and worker are all live because the collection
+polls scheduler and worker execution outcomes and checks their standalone health
+ports. The environment defaults to API port `3030`, scheduler health port
+`3031` (`schedulerHealthUrl`), and worker health port `3032` (`workerHealthUrl`);
+after seeding, update `baseUrl`, `noCookieBaseUrl`, `schedulerHealthUrl`, and
+`workerHealthUrl` in `test-data/manual-api.postman_environment.json` if those
+ports differ. Keep `localhost` and `127.0.0.1` as distinct hosts so
+cookie-dependent and cookie-isolated checks remain separate. Each run creates
+fresh temporary users, organizations, workflows, and executions, and does not
+delete them.
 
 ## Authentication configuration
 
@@ -655,7 +768,12 @@ With Mau, you can deploy your application in just a few clicks, allowing you to 
 
 ## Observability
 
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
+Phase 9's built-in, local observability (structured JSON logs, correlation and
+lightweight no-op-optional tracing, transactional execution history, bounded
+`/metrics`, and independent liveness/readiness/dependency health endpoints) is
+documented above and requires no external service. The project also remains
+compatible with the optional third-party NestJS Observe integration described
+below.
 
 [NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
 
@@ -668,7 +786,7 @@ In production applications, observability is essential for understanding how you
 - **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
 - **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
 
-This project is already instrumented. To connect it, run this and approve the code it prints at [observe.nestjs.com/link](https://observe.nestjs.com/link) - signing up for free if you have no account:
+The `@nestjs/observe` package remains an optional integration. To connect it, run this and approve the code it prints at [observe.nestjs.com/link](https://observe.nestjs.com/link) - signing up for free if you have no account:
 
 ```bash
 $ npx @nestjs/observe link

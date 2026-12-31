@@ -50,12 +50,13 @@ type WorkflowEventWriter = Partial<
 
 function toWorkflowEventCreateData(event: WorkflowEventInput) {
   const context = getObservabilityContext();
+  const eventPayload = event.payload ?? {};
   const payload: Record<string, unknown> = {
-    ...(event.payload ?? {}),
-    ...(context?.correlationId && !('correlationId' in (event.payload ?? {}))
+    ...eventPayload,
+    ...(context?.correlationId && !('correlationId' in eventPayload)
       ? { correlationId: context.correlationId }
       : {}),
-    ...(context?.traceId && !('traceId' in (event.payload ?? {}))
+    ...(context?.traceId && !('traceId' in eventPayload)
       ? { traceId: context.traceId }
       : {}),
   };

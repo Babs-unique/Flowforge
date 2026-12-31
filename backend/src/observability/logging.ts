@@ -22,6 +22,19 @@ function sanitizeString(value: string, limit = maxStringLength): string {
   return sanitizeFailureText(value, '', limit);
 }
 
+function safeLogValue(value: unknown): string {
+  if (typeof value === 'string') return sanitizeString(value);
+  if (
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint' ||
+    typeof value === 'symbol'
+  ) {
+    return sanitizeString(String(value));
+  }
+  return 'unexpected log value';
+}
+
 export function sanitizeLogFields(
   input: Record<string, unknown>,
   depth = 0,
@@ -93,7 +106,7 @@ function errorDetails(error: unknown): Record<string, unknown> {
         : {}),
     });
   }
-  return { error: String(error) };
+  return { error: safeLogValue(error) };
 }
 
 export function deriveErrorCategory(error: unknown): string {
@@ -154,9 +167,12 @@ function normalizeLegacyFields(
       fields.errorName.length > 0
     ) {
       fields.errorCategory = deriveErrorCategory(
-        Object.assign(new Error(String(fields.error ?? '')), {
-          name: fields.errorName,
-        }),
+        Object.assign(
+          new Error(typeof fields.error === 'string' ? fields.error : ''),
+          {
+            name: fields.errorName,
+          },
+        ),
       );
     }
   }
@@ -235,7 +251,7 @@ function createRecord(
   } else if (rawMessage && typeof rawMessage === 'object') {
     parsed = normalizeLegacyFields(rawMessage as Record<string, unknown>);
   } else if (rawMessage !== undefined) {
-    record.message = sanitizeString(String(rawMessage));
+    record.message = safeLogValue(rawMessage);
   }
 
   if (parsed) {

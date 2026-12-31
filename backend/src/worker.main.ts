@@ -8,7 +8,9 @@ import { HealthService } from './observability/health.service.js';
 import { ObservabilityService } from './observability/observability.service.js';
 import { startStandaloneHealthServer } from './observability/standalone-health-server.js';
 
-const app = await NestFactory.createApplicationContext(WorkerModule);
+const app = await NestFactory.createApplicationContext(WorkerModule, {
+  bufferLogs: true,
+});
 app.get(ObservabilityService).installLogger(app);
 enableWorkerShutdownHooks(app);
 const logger = new Logger('WorkerBootstrap');

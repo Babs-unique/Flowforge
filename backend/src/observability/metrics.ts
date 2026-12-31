@@ -172,7 +172,7 @@ export class MetricsRegistry {
       const bucketCounts =
         counts.length === metric.buckets!.length
           ? counts
-          : new Array<number>(metric.buckets!.length).fill(0);
+          : Array.from({ length: metric.buckets!.length }, () => 0);
       for (let index = 0; index < metric.buckets!.length; index += 1) {
         if (value <= metric.buckets![index]!) bucketCounts[index] += 1;
       }
