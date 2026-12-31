@@ -52,7 +52,11 @@ describe('WorkerProcessor', () => {
   function createProcessor(
     taskExecutions: Record<string, ReturnType<typeof vi.fn>>,
     handlers: { resolve: ReturnType<typeof vi.fn> },
-    heartbeatSession = {
+    heartbeatSession: {
+      stop: ReturnType<typeof vi.fn>;
+      failure: unknown;
+      failed: boolean;
+    } = {
       stop: vi.fn().mockResolvedValue(undefined),
       failure: undefined,
       failed: false,
@@ -80,7 +84,11 @@ describe('WorkerProcessor', () => {
         attemptNumber: 2,
         status: 'RUNNING',
         startedAt: new Date(),
+        leaseToken: '11111111-1111-4111-8111-111111111111',
+        fencingToken: 2n,
       },
+      workflowExecutionId: 'workflow-execution-id',
+      taskKey: 'echo-task',
       handlerKey: 'echo',
       configuration: { message: 'hello' },
     };
@@ -109,15 +117,38 @@ describe('WorkerProcessor', () => {
     );
     expect(heartbeats.start).toHaveBeenCalledWith(
       taskExecutionId,
-      expect.objectContaining({ id: 'attempt-id', attemptNumber: 2 }),
+      expect.objectContaining({
+        id: 'attempt-id',
+        attemptNumber: 2,
+        leaseToken: '11111111-1111-4111-8111-111111111111',
+        fencingToken: 2n,
+      }),
       'worker-test-1',
     );
     expect(heartbeatSession.stop).toHaveBeenCalled();
-    expect(handler.handle).toHaveBeenCalledWith({ message: 'hello' });
+    expect(handler.handle).toHaveBeenCalledWith(
+      { message: 'hello' },
+      {
+        taskExecutionId,
+        workflowExecutionId: 'workflow-execution-id',
+        taskKey: 'echo-task',
+        attemptId: 'attempt-id',
+        attemptNumber: 2,
+        idempotencyKey: `task-execution:${taskExecutionId}`,
+        isCancellationRequested: expect.any(Function),
+        throwIfCancellationRequested: expect.any(Function),
+      },
+    );
     expect(taskExecutions.complete).toHaveBeenCalledWith(
       taskExecutionId,
-      expect.objectContaining({ id: 'attempt-id', attemptNumber: 2 }),
+      expect.objectContaining({
+        id: 'attempt-id',
+        attemptNumber: 2,
+        leaseToken: '11111111-1111-4111-8111-111111111111',
+        fencingToken: 2n,
+      }),
       { value: 7 },
+      'worker-test-1',
     );
     expect(taskExecutions.fail).not.toHaveBeenCalled();
   });
@@ -175,6 +206,7 @@ describe('WorkerProcessor', () => {
       taskExecutionId,
       expect.objectContaining({ id: 'attempt-id', attemptNumber: 2 }),
       failure,
+      'worker-test-1',
     );
     expect(heartbeatSession.stop).toHaveBeenCalled();
   });
@@ -207,6 +239,7 @@ describe('WorkerProcessor', () => {
       taskExecutionId,
       expect.objectContaining({ id: 'attempt-id', attemptNumber: 2 }),
       expect.objectContaining({ name: TaskResultSerializationError.name }),
+      'worker-test-1',
     );
     expect(heartbeatSession.stop).toHaveBeenCalled();
   });
@@ -268,6 +301,66 @@ describe('WorkerProcessor', () => {
       expect.any(Number),
       'worker-token',
     );
+  });
+
+  it('defers queued jobs while their workflow is paused without consuming them', async () => {
+    const taskExecutions = {
+      claim: vi.fn().mockResolvedValue({
+        claimed: false,
+        reason: 'workflow-paused',
+      }),
+      complete: vi.fn(),
+      fail: vi.fn(),
+    };
+    const handlers = { has: vi.fn(), resolve: vi.fn() };
+    const { processor, heartbeats } = createProcessor(taskExecutions, handlers);
+    const moveToDelayed = vi.fn().mockResolvedValue(undefined);
+    const pausedJob = {
+      ...job(TASK_EXECUTION_JOB, { taskExecutionId }),
+      token: 'worker-token',
+      moveToDelayed,
+    } as unknown as Job;
+
+    await expect(processor.process(pausedJob)).rejects.toMatchObject({
+      name: 'DelayedError',
+    });
+    expect(moveToDelayed).toHaveBeenCalledWith(
+      expect.any(Number),
+      'worker-token',
+    );
+    expect(handlers.resolve).not.toHaveBeenCalled();
+    expect(heartbeats.start).not.toHaveBeenCalled();
+  });
+
+  it('persists cooperative cancellation through the fenced cancel path', async () => {
+    const taskExecutions = {
+      claim: vi.fn().mockResolvedValue(claimedResult()),
+      complete: vi.fn(),
+      fail: vi.fn(),
+      isCancellationRequested: vi.fn().mockResolvedValue(true),
+      cancelRunning: vi.fn().mockResolvedValue(true),
+    };
+    const handler = {
+      handle: vi.fn(async (_config: unknown, context?: { throwIfCancellationRequested?: () => Promise<void> }) => {
+        await context?.throwIfCancellationRequested?.();
+        return { shouldNotRun: true };
+      }),
+    };
+    const { processor } = createProcessor(taskExecutions, {
+      resolve: vi.fn().mockReturnValue(handler),
+    });
+
+    await expect(
+      processor.process(job(TASK_EXECUTION_JOB, { taskExecutionId }) as Job),
+    ).resolves.toBeUndefined();
+
+    expect(taskExecutions.cancelRunning).toHaveBeenCalledWith(
+      taskExecutionId,
+      expect.objectContaining({ id: 'attempt-id', attemptNumber: 2 }),
+      'worker-test-1',
+    );
+    expect(taskExecutions.complete).not.toHaveBeenCalled();
+    expect(taskExecutions.fail).not.toHaveBeenCalled();
   });
 
   it('passes registered handler compatibility into the claim', async () => {

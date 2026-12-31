@@ -14,6 +14,7 @@ import { TasksModule } from './tasks/tasks.module.js';
 import { WorkflowsModule } from './workflows/workflows.module.js';
 import { GraphModule } from './graph/graph.module.js';
 import { ExecutionsModule } from './executions/executions.module.js';
+import { ApprovalsModule } from './approvals/approvals.module.js';
 import { DependencyModule } from './dependency/dependency.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
@@ -51,6 +52,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     WorkflowsModule,
     TasksModule,
     ExecutionsModule,
+    ApprovalsModule,
     GraphModule,
     DependencyModule,
   ],

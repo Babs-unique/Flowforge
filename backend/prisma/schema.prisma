@@ -21,6 +21,8 @@ enum WorkflowVersionStatus {
 
 enum DependencyCondition {
   SUCCESS
+  FAILURE
+  ALWAYS
 }
 
 enum WorkflowExecutionStatus {
@@ -39,9 +41,17 @@ enum TaskExecutionStatus {
   QUEUED
   RUNNING
   RETRY_WAIT
+  WAITING_APPROVAL
   COMPLETED
   FAILED
+  SKIPPED
   CANCELLED
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
 }
 
 enum TaskAttemptStatus {
@@ -62,17 +72,19 @@ enum OutboxStatus {
   PROCESSING
   PUBLISHED
   FAILED
+  CANCELLED
 }
 
 model User {
-  id           String               @id @default(uuid()) @db.Uuid
-  email        String               @unique @db.VarChar(320)
-  passwordHash String?
-  name         String?
-  createdAt    DateTime             @default(now()) @db.Timestamptz(6)
-  updatedAt    DateTime             @updatedAt @db.Timestamptz(6)
-  memberships  OrganizationMember[]
-  authSessions AuthSession[]
+  id                String               @id @default(uuid()) @db.Uuid
+  email             String               @unique @db.VarChar(320)
+  passwordHash      String?
+  name              String?
+  createdAt         DateTime             @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime             @updatedAt @db.Timestamptz(6)
+  memberships       OrganizationMember[]
+  authSessions      AuthSession[]
+  approvalDecisions ApprovalRequest[]    @relation("ApprovalDecisionUser")
 }
 
 model AuthSession {
@@ -161,6 +173,7 @@ model TaskDefinition {
   retryInitialDelaySeconds Int              @default(5)
   retryMaxDelaySeconds     Int              @default(300)
   retryBackoffMultiplier   Float            @default(2.0)
+  retryJitterRatio         Float            @default(0.2)
   createdAt                DateTime         @default(now()) @db.Timestamptz(6)
   updatedAt                DateTime         @updatedAt @db.Timestamptz(6)
   workflowVersion          WorkflowVersion  @relation(fields: [workflowVersionId], references: [id], onDelete: Restrict)
@@ -202,6 +215,7 @@ model WorkflowExecution {
   organization      Organization            @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   workflowVersion   WorkflowVersion         @relation(fields: [workflowVersionId, organizationId], references: [id, organizationId], onDelete: Restrict)
   taskExecutions    TaskExecution[]
+  approvalRequests  ApprovalRequest[]
   events            WorkflowEvent[]
 
   @@unique([id, workflowVersionId])
@@ -210,26 +224,31 @@ model WorkflowExecution {
 }
 
 model TaskExecution {
-  id                  String              @id @default(uuid()) @db.Uuid
-  workflowExecutionId String              @db.Uuid
-  workflowVersionId   String              @db.Uuid
-  taskDefinitionId    String              @db.Uuid
-  status              TaskExecutionStatus @default(BLOCKED)
-  input               Json?               @db.JsonB
-  result              Json?               @db.JsonB
-  error               Json?               @db.JsonB
-  attemptCount        Int                 @default(0)
-  maxAttempts         Int                 @default(3)
-  nextRetryAt         DateTime?           @db.Timestamptz(6)
-  createdAt           DateTime            @default(now()) @db.Timestamptz(6)
-  updatedAt           DateTime            @updatedAt @db.Timestamptz(6)
-  startedAt           DateTime?           @db.Timestamptz(6)
-  completedAt         DateTime?           @db.Timestamptz(6)
-  workflowExecution   WorkflowExecution   @relation(fields: [workflowExecutionId, workflowVersionId], references: [id, workflowVersionId], onDelete: Restrict)
-  taskDefinition      TaskDefinition      @relation(fields: [taskDefinitionId, workflowVersionId], references: [id, workflowVersionId], onDelete: Restrict)
-  attempts            TaskAttempt[]
-  lease               ExecutionLease?
-  events              WorkflowEvent[]
+  id                       String              @id @default(uuid()) @db.Uuid
+  workflowExecutionId      String              @db.Uuid
+  workflowVersionId        String              @db.Uuid
+  taskDefinitionId         String              @db.Uuid
+  status                   TaskExecutionStatus @default(BLOCKED)
+  input                    Json?               @db.JsonB
+  result                   Json?               @db.JsonB
+  error                    Json?               @db.JsonB
+  attemptCount             Int                 @default(0)
+  maxAttempts              Int                 @default(3)
+  retryInitialDelaySeconds Int                 @default(5)
+  retryMaxDelaySeconds     Int                 @default(300)
+  retryBackoffMultiplier   Float               @default(2.0)
+  retryJitterRatio         Float               @default(0.2)
+  nextRetryAt              DateTime?           @db.Timestamptz(6)
+  createdAt                DateTime            @default(now()) @db.Timestamptz(6)
+  updatedAt                DateTime            @updatedAt @db.Timestamptz(6)
+  startedAt                DateTime?           @db.Timestamptz(6)
+  completedAt              DateTime?           @db.Timestamptz(6)
+  workflowExecution        WorkflowExecution   @relation(fields: [workflowExecutionId, workflowVersionId], references: [id, workflowVersionId], onDelete: Restrict)
+  taskDefinition           TaskDefinition      @relation(fields: [taskDefinitionId, workflowVersionId], references: [id, workflowVersionId], onDelete: Restrict)
+  attempts                 TaskAttempt[]
+  lease                    ExecutionLease?
+  approvalRequest          ApprovalRequest?
+  events                   WorkflowEvent[]
 
   @@unique([workflowExecutionId, taskDefinitionId])
   @@unique([id, workflowExecutionId])
@@ -285,6 +304,25 @@ model ExecutionLease {
 
   @@index([expiresAt])
   @@index([workerId])
+}
+
+model ApprovalRequest {
+  id                  String            @id @default(uuid()) @db.Uuid
+  workflowExecutionId String            @db.Uuid
+  taskExecutionId     String            @unique @db.Uuid
+  status              ApprovalStatus    @default(PENDING)
+  decidedByUserId     String?           @db.Uuid
+  decidedAt           DateTime?         @db.Timestamptz(6)
+  decisionComment     String?           @db.VarChar(2000)
+  createdAt           DateTime          @default(now()) @db.Timestamptz(6)
+  updatedAt           DateTime          @updatedAt @db.Timestamptz(6)
+  workflowExecution   WorkflowExecution @relation(fields: [workflowExecutionId], references: [id], onDelete: Restrict)
+  taskExecution       TaskExecution     @relation(fields: [taskExecutionId], references: [id], onDelete: Restrict)
+  decidedBy           User?             @relation("ApprovalDecisionUser", fields: [decidedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([workflowExecutionId, status])
+  @@index([status, createdAt])
+  @@index([decidedByUserId])
 }
 
 model WorkflowEvent {

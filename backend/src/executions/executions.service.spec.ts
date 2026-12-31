@@ -17,6 +17,10 @@ function createHarness() {
       taskDefinitionId: 'task-a',
       status: TaskExecutionStatus.BLOCKED,
       maxAttempts: 4,
+      retryInitialDelaySeconds: 5,
+      retryMaxDelaySeconds: 300,
+      retryBackoffMultiplier: 2,
+      retryJitterRatio: 0.2,
     },
     {
       id: 'task-execution-b',
@@ -25,6 +29,10 @@ function createHarness() {
       taskDefinitionId: 'task-b',
       status: TaskExecutionStatus.BLOCKED,
       maxAttempts: 2,
+      retryInitialDelaySeconds: 10,
+      retryMaxDelaySeconds: 120,
+      retryBackoffMultiplier: 1.5,
+      retryJitterRatio: 0.1,
     },
   ];
   const transaction = {
@@ -47,8 +55,22 @@ function createHarness() {
   transaction.workflowVersion.findFirst.mockResolvedValue({
     id: 'version-3',
     taskDefinitions: [
-      { id: 'task-a', maxAttempts: 4 },
-      { id: 'task-b', maxAttempts: 2 },
+      {
+        id: 'task-a',
+        maxAttempts: 4,
+        retryInitialDelaySeconds: 5,
+        retryMaxDelaySeconds: 300,
+        retryBackoffMultiplier: 2,
+        retryJitterRatio: 0.2,
+      },
+      {
+        id: 'task-b',
+        maxAttempts: 2,
+        retryInitialDelaySeconds: 10,
+        retryMaxDelaySeconds: 120,
+        retryBackoffMultiplier: 1.5,
+        retryJitterRatio: 0.1,
+      },
     ],
   });
   transaction.workflowExecution.create.mockResolvedValue({
@@ -94,7 +116,14 @@ describe('ExecutionsService', () => {
       select: {
         id: true,
         taskDefinitions: {
-          select: { id: true, maxAttempts: true },
+          select: {
+            id: true,
+            maxAttempts: true,
+            retryInitialDelaySeconds: true,
+            retryMaxDelaySeconds: true,
+            retryBackoffMultiplier: true,
+            retryJitterRatio: true,
+          },
         },
       },
     });
@@ -115,6 +144,10 @@ describe('ExecutionsService', () => {
           taskDefinitionId: 'task-a',
           status: TaskExecutionStatus.BLOCKED,
           maxAttempts: 4,
+          retryInitialDelaySeconds: 5,
+          retryMaxDelaySeconds: 300,
+          retryBackoffMultiplier: 2,
+          retryJitterRatio: 0.2,
         },
         {
           workflowExecutionId: 'execution-id',
@@ -122,6 +155,10 @@ describe('ExecutionsService', () => {
           taskDefinitionId: 'task-b',
           status: TaskExecutionStatus.BLOCKED,
           maxAttempts: 2,
+          retryInitialDelaySeconds: 10,
+          retryMaxDelaySeconds: 120,
+          retryBackoffMultiplier: 1.5,
+          retryJitterRatio: 0.1,
         },
       ],
     });
@@ -216,8 +253,22 @@ describe('ExecutionsService', () => {
       return {
         id: 'version-3',
         taskDefinitions: [
-          { id: 'task-a', maxAttempts: 4 },
-          { id: 'task-b', maxAttempts: 2 },
+          {
+            id: 'task-a',
+            maxAttempts: 4,
+            retryInitialDelaySeconds: 5,
+            retryMaxDelaySeconds: 300,
+            retryBackoffMultiplier: 2,
+            retryJitterRatio: 0.2,
+          },
+          {
+            id: 'task-b',
+            maxAttempts: 2,
+            retryInitialDelaySeconds: 10,
+            retryMaxDelaySeconds: 120,
+            retryBackoffMultiplier: 1.5,
+            retryJitterRatio: 0.1,
+          },
         ],
       };
     });

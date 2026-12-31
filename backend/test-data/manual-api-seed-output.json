@@ -53,6 +53,10 @@
       "tasks": {
         "v1": [
           {
+            "id": "f316ec61-7f50-4c95-a89a-52cdd647329c",
+            "taskKey": "validate-order"
+          },
+          {
             "id": "90343570-a7c0-4b5c-92aa-068a7970c3e4",
             "taskKey": "check-inventory"
           },
@@ -63,13 +67,13 @@
           {
             "id": "e7b1c8a7-13af-422e-8e33-a1753d50a21f",
             "taskKey": "send-invoice"
-          },
-          {
-            "id": "f316ec61-7f50-4c95-a89a-52cdd647329c",
-            "taskKey": "validate-order"
           }
         ],
         "v2": [
+          {
+            "id": "f6ba44e4-6a18-42a3-adc2-1e0002d86cbe",
+            "taskKey": "validate-order"
+          },
           {
             "id": "24ab4c0b-1bb1-4bd2-ab4f-dc6a3f727705",
             "taskKey": "check-inventory"
@@ -81,13 +85,13 @@
           {
             "id": "3fc7a067-df04-4fb9-bb84-fee04ecab1f0",
             "taskKey": "send-invoice"
-          },
-          {
-            "id": "f6ba44e4-6a18-42a3-adc2-1e0002d86cbe",
-            "taskKey": "validate-order"
           }
         ],
         "v3": [
+          {
+            "id": "ac6ca30a-0da4-457d-bc4a-30ddb60e100f",
+            "taskKey": "validate-order"
+          },
           {
             "id": "25b46090-2da6-43cf-9ca7-c077b5f8070b",
             "taskKey": "check-inventory"
@@ -99,10 +103,6 @@
           {
             "id": "76cec19c-fe5b-4a8d-b582-797d14c943f7",
             "taskKey": "send-invoice"
-          },
-          {
-            "id": "ac6ca30a-0da4-457d-bc4a-30ddb60e100f",
-            "taskKey": "validate-order"
           }
         ]
       }
@@ -175,6 +175,10 @@
       "tasks": {
         "v1": [
           {
+            "id": "bafd7158-40b7-4945-87d5-170e9a9097c7",
+            "taskKey": "validate-order"
+          },
+          {
             "id": "93f8f2bc-c5cb-40cc-b5f8-0e8f8bd80f9a",
             "taskKey": "check-inventory"
           },
@@ -185,10 +189,6 @@
           {
             "id": "37b09c8a-92c8-46e2-aee3-5b14baf84868",
             "taskKey": "send-invoice"
-          },
-          {
-            "id": "bafd7158-40b7-4945-87d5-170e9a9097c7",
-            "taskKey": "validate-order"
           }
         ]
       }
@@ -206,6 +206,10 @@
       "tasks": {
         "v1": [
           {
+            "id": "75878ff4-c703-4184-82c3-9e3a7ceb1ba9",
+            "taskKey": "validate-order"
+          },
+          {
             "id": "5bf50263-10a3-42c9-b853-94eafac58051",
             "taskKey": "check-inventory"
           },
@@ -216,10 +220,6 @@
           {
             "id": "fb248183-28df-4601-8b57-a7427851ad80",
             "taskKey": "send-invoice"
-          },
-          {
-            "id": "75878ff4-c703-4184-82c3-9e3a7ceb1ba9",
-            "taskKey": "validate-order"
           }
         ]
       }
@@ -285,6 +285,68 @@
           {
             "id": "93a3677b-dfd3-480d-b3d4-c98fe93d6982",
             "taskKey": "dependency-second"
+          }
+        ]
+      }
+    },
+    "workerApprovalVerification": {
+      "workflowId": "e0756bff-4ff8-407a-a888-22c96421fc52",
+      "archivedAt": null,
+      "versions": {
+        "v1": {
+          "id": "2ece0313-7920-4a8f-af25-042f0863e589",
+          "versionNumber": 1,
+          "status": "PUBLISHED"
+        }
+      },
+      "tasks": {
+        "v1": [
+          {
+            "id": "675f4f95-d63d-4844-8d83-f4b91b2cc29c",
+            "taskKey": "approval-gate"
+          },
+          {
+            "id": "f953da36-bf85-4a7a-9c3a-8a029444f3e0",
+            "taskKey": "approval-follow-up"
+          },
+          {
+            "id": "9a7cfd58-6026-4513-abe0-068ac0e3f3fe",
+            "taskKey": "approval-rejected-path"
+          }
+        ]
+      }
+    },
+    "workerBranchingVerification": {
+      "workflowId": "a4a02875-8bd2-4701-8c17-912d14971299",
+      "archivedAt": null,
+      "versions": {
+        "v1": {
+          "id": "e67b25df-7c05-4f2d-b0d0-e2ed80492d74",
+          "versionNumber": 1,
+          "status": "PUBLISHED"
+        }
+      },
+      "tasks": {
+        "v1": [
+          {
+            "id": "fcb91f41-ccae-440a-9040-12b5f47c5d6c",
+            "taskKey": "branch-root"
+          },
+          {
+            "id": "a3c64684-b81c-4b31-ab0d-fe4122bf00b7",
+            "taskKey": "branch-success"
+          },
+          {
+            "id": "c38be74f-69a0-4dcb-996c-82672aa07878",
+            "taskKey": "branch-failure"
+          },
+          {
+            "id": "813e950c-99bb-447d-a8ab-a2644452dcc3",
+            "taskKey": "branch-always"
+          },
+          {
+            "id": "5f6ac811-01a0-413c-a7f8-a02cc268555d",
+            "taskKey": "branch-join"
           }
         ]
       }

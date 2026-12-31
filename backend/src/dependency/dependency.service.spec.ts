@@ -15,6 +15,7 @@ function createHarness() {
       updateMany: vi.fn(),
     },
     taskDependency: { findMany: vi.fn() },
+    approvalRequest: { create: vi.fn() },
   };
   const prisma = {
     $transaction: vi.fn(
@@ -29,6 +30,7 @@ function createHarness() {
     workflowVersionId: 'pinned-version',
     taskDefinitionId: 'dependent-task',
     status: TaskExecutionStatus.BLOCKED,
+    taskDefinition: { handlerKey: 'example.echo' },
     workflowExecution: { status: WorkflowExecutionStatus.RUNNING },
   });
   transaction.taskDependency.findMany.mockResolvedValue([
@@ -101,8 +103,6 @@ describe('DependencyService', () => {
     TaskExecutionStatus.QUEUED,
     TaskExecutionStatus.RUNNING,
     TaskExecutionStatus.RETRY_WAIT,
-    TaskExecutionStatus.FAILED,
-    TaskExecutionStatus.CANCELLED,
   ])(
     'does not ready a dependent task while a predecessor is %s',
     async (status) => {
@@ -123,6 +123,179 @@ describe('DependencyService', () => {
       expect(transaction.taskExecution.updateMany).not.toHaveBeenCalled();
     },
   );
+
+  it('skips a blocked SUCCESS branch when its predecessor failed', async () => {
+    const { prisma, transaction } = createHarness();
+    transaction.taskExecution.findMany.mockResolvedValue([
+      {
+        taskDefinitionId: 'predecessor-a',
+        status: TaskExecutionStatus.FAILED,
+      },
+      {
+        taskDefinitionId: 'predecessor-b',
+        status: TaskExecutionStatus.COMPLETED,
+      },
+    ]);
+    const service = new DependencyService(prisma as unknown as PrismaService);
+
+    await expect(
+      service.evaluateTaskDependencies('dependent-execution'),
+    ).resolves.toBe('skipped');
+    expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'dependent-execution',
+        status: TaskExecutionStatus.BLOCKED,
+      },
+      data: {
+        status: TaskExecutionStatus.SKIPPED,
+        completedAt: expect.any(Date),
+        error: expect.objectContaining({
+          code: 'DEPENDENCY_CONDITION_NOT_MET',
+        }),
+      },
+    });
+  });
+
+  it('waits for a pending FAILURE dependency instead of skipping early', async () => {
+    const { prisma, transaction } = createHarness();
+    transaction.taskDependency.findMany.mockResolvedValue([
+      {
+        predecessorTaskId: 'predecessor-a',
+        condition: DependencyCondition.FAILURE,
+      },
+    ]);
+    transaction.taskExecution.findMany.mockResolvedValue([
+      { taskDefinitionId: 'predecessor-a', status: TaskExecutionStatus.RUNNING },
+    ]);
+    const service = new DependencyService(prisma as unknown as PrismaService);
+
+    await expect(
+      service.evaluateTaskDependencies('dependent-execution'),
+    ).resolves.toBe('pending');
+    expect(transaction.taskExecution.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('readies a FAILURE branch when its predecessor fails', async () => {
+    const { prisma, transaction } = createHarness();
+    transaction.taskDependency.findMany.mockResolvedValue([
+      {
+        predecessorTaskId: 'predecessor-a',
+        condition: DependencyCondition.FAILURE,
+      },
+    ]);
+    transaction.taskExecution.findMany.mockResolvedValue([
+      { taskDefinitionId: 'predecessor-a', status: TaskExecutionStatus.FAILED },
+    ]);
+    const service = new DependencyService(prisma as unknown as PrismaService);
+
+    await expect(
+      service.evaluateTaskDependencies('dependent-execution'),
+    ).resolves.toBe('ready');
+    expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'dependent-execution',
+        status: TaskExecutionStatus.BLOCKED,
+      },
+      data: { status: TaskExecutionStatus.READY },
+    });
+  });
+
+  it('readies an ALWAYS branch once its predecessor reaches any terminal state', async () => {
+    const { prisma, transaction } = createHarness();
+    transaction.taskDependency.findMany.mockResolvedValue([
+      {
+        predecessorTaskId: 'predecessor-a',
+        condition: DependencyCondition.ALWAYS,
+      },
+    ]);
+    transaction.taskExecution.findMany.mockResolvedValue([
+      { taskDefinitionId: 'predecessor-a', status: TaskExecutionStatus.SKIPPED },
+    ]);
+    const service = new DependencyService(prisma as unknown as PrismaService);
+
+    await expect(
+      service.evaluateTaskDependencies('dependent-execution'),
+    ).resolves.toBe('ready');
+  });
+
+  it('skips tasks with unsupported dependency conditions', async () => {
+    const { prisma, transaction } = createHarness();
+    transaction.taskDependency.findMany.mockResolvedValue([
+      {
+        predecessorTaskId: 'predecessor-a',
+        condition: 'UNSUPPORTED',
+      },
+    ]);
+    transaction.taskExecution.findMany.mockResolvedValue([
+      { taskDefinitionId: 'predecessor-a', status: TaskExecutionStatus.RUNNING },
+    ]);
+    const service = new DependencyService(prisma as unknown as PrismaService);
+
+    await expect(
+      service.evaluateTaskDependencies('dependent-execution'),
+    ).resolves.toBe('skipped');
+    expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: TaskExecutionStatus.SKIPPED }),
+      }),
+    );
+  });
+
+  it('waits for every dependency with mixed conditions (AND semantics)', async () => {
+    const { prisma, transaction } = createHarness();
+    transaction.taskDependency.findMany.mockResolvedValue([
+      {
+        predecessorTaskId: 'predecessor-a',
+        condition: DependencyCondition.FAILURE,
+      },
+      {
+        predecessorTaskId: 'predecessor-b',
+        condition: DependencyCondition.SUCCESS,
+      },
+    ]);
+    transaction.taskExecution.findMany.mockResolvedValue([
+      { taskDefinitionId: 'predecessor-a', status: TaskExecutionStatus.FAILED },
+      { taskDefinitionId: 'predecessor-b', status: TaskExecutionStatus.RUNNING },
+    ]);
+    const service = new DependencyService(prisma as unknown as PrismaService);
+
+    await expect(
+      service.evaluateTaskDependencies('dependent-execution'),
+    ).resolves.toBe('pending');
+    expect(transaction.taskExecution.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('creates a persistent approval request when an approval gate becomes ready', async () => {
+    const { prisma, transaction } = createHarness();
+    transaction.taskExecution.findUnique.mockResolvedValue({
+      id: 'approval-task',
+      workflowExecutionId: 'workflow-execution',
+      workflowVersionId: 'pinned-version',
+      taskDefinitionId: 'gate-definition',
+      status: TaskExecutionStatus.BLOCKED,
+      taskDefinition: { handlerKey: 'approval.gate' },
+      workflowExecution: { status: WorkflowExecutionStatus.RUNNING },
+    });
+    transaction.taskDependency.findMany.mockResolvedValue([]);
+    const service = new DependencyService(prisma as unknown as PrismaService);
+
+    await expect(
+      service.evaluateTaskDependencies('approval-task'),
+    ).resolves.toBe('waiting-approval');
+    expect(transaction.taskExecution.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'approval-task',
+        status: TaskExecutionStatus.BLOCKED,
+      },
+      data: { status: TaskExecutionStatus.WAITING_APPROVAL },
+    });
+    expect(transaction.approvalRequest.create).toHaveBeenCalledWith({
+      data: {
+        workflowExecutionId: 'workflow-execution',
+        taskExecutionId: 'approval-task',
+      },
+    });
+  });
 
   it('does not ready a task when a predecessor execution is missing', async () => {
     const { prisma, transaction } = createHarness();

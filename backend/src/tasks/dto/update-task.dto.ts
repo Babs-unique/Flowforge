@@ -76,4 +76,10 @@ export class UpdateTaskDto {
   @Min(1)
   @Max(10)
   retryBackoffMultiplier?: number;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  @Max(1)
+  retryJitterRatio?: number;
 }

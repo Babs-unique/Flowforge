@@ -1,6 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import {
+  toSafeErrorMessage,
+  toSafeErrorName,
+} from '../common/sanitization.js';
 import { WorkflowExecutionStatus } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SchedulerService } from './scheduler.service.js';
@@ -31,7 +35,9 @@ export class SchedulerLoopService {
     if (this.stopping) return;
     const now = Date.now();
     // Cron wakes frequently, but these guards enforce the configured interval
-    // and ensure a slow cycle cannot overlap the next one.
+    // and ensure a slow cycle cannot overlap the next one. They are local
+    // efficiency guards only; cross-instance coordination is enforced by
+    // PostgreSQL row locks in SchedulerService and OutboxPublisherService.
     if (this.polling || now - this.lastCycleStartedAt < this.intervalMs) return;
 
     this.polling = true;
@@ -56,7 +62,7 @@ export class SchedulerLoopService {
       await this.initializePendingExecutions();
       await this.dispatchRunningExecutions();
     } catch (error) {
-      this.logger.error('Scheduler cycle failed', error);
+      this.logSchedulerFailure('scheduler_cycle', error);
     }
   }
 
@@ -90,10 +96,7 @@ export class SchedulerLoopService {
       try {
         await this.scheduler.initializeExecution(execution.id);
       } catch (error) {
-        this.logger.error(
-          `Failed to initialize workflow execution ${execution.id}`,
-          error,
-        );
+        this.logSchedulerFailure('initialize_execution', error, execution.id);
       }
     }
   }
@@ -101,7 +104,12 @@ export class SchedulerLoopService {
   private async dispatchRunningExecutions(): Promise<void> {
     let executions = await this.prisma.workflowExecution.findMany({
       where: {
-        status: WorkflowExecutionStatus.RUNNING,
+        status: {
+          in: [
+            WorkflowExecutionStatus.RUNNING,
+            WorkflowExecutionStatus.CANCELLING,
+          ],
+        },
         ...(this.runningCursor ? { id: { gt: this.runningCursor } } : {}),
       },
       orderBy: { id: 'asc' },
@@ -111,7 +119,14 @@ export class SchedulerLoopService {
     if (this.runningCursor && executions.length === 0) {
       this.runningCursor = undefined;
       executions = await this.prisma.workflowExecution.findMany({
-        where: { status: WorkflowExecutionStatus.RUNNING },
+        where: {
+          status: {
+            in: [
+              WorkflowExecutionStatus.RUNNING,
+              WorkflowExecutionStatus.CANCELLING,
+            ],
+          },
+        },
         orderBy: { id: 'asc' },
         take: this.batchSize,
         select: { id: true },
@@ -126,11 +141,24 @@ export class SchedulerLoopService {
       try {
         await this.scheduler.reconcileExecution(execution.id);
       } catch (error) {
-        this.logger.error(
-          `Failed to dispatch tasks for workflow execution ${execution.id}`,
-          error,
-        );
+        this.logSchedulerFailure('reconcile_execution', error, execution.id);
       }
     }
+  }
+
+  private logSchedulerFailure(
+    operation: string,
+    error: unknown,
+    workflowExecutionId?: string,
+  ): void {
+    this.logger.error(
+      JSON.stringify({
+        event: 'scheduler.database.failure',
+        operation,
+        ...(workflowExecutionId ? { workflowExecutionId } : {}),
+        errorName: toSafeErrorName(error),
+        error: toSafeErrorMessage(error, 'Scheduler operation failed'),
+      }),
+    );
   }
 }

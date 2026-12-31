@@ -83,6 +83,7 @@ describe('OutboxPublisherService', () => {
         id: 'outbox-id',
         status: OutboxStatus.PROCESSING,
         lockedAt: claimAt,
+        attempts: 1,
       },
       data: {
         status: OutboxStatus.PUBLISHED,
@@ -111,10 +112,44 @@ describe('OutboxPublisherService', () => {
           id: 'outbox-id',
           status: OutboxStatus.PROCESSING,
           lockedAt: expect.any(Date),
+          attempts: 1,
         }),
         data: expect.objectContaining({
           status: OutboxStatus.FAILED,
           lastError: 'Redis unavailable',
+          nextAttemptAt: new Date(now.getTime() + 1000),
+          lockedAt: null,
+        }),
+      }),
+    );
+  });
+
+  it('records a failed publication when Redis leaves queue publication pending', async () => {
+    const { prisma, queue } = createHarness();
+    const timeoutConfig = {
+      get: vi.fn((key: string, fallback: number) =>
+        key === 'OUTBOX_PUBLISH_TIMEOUT_MS' ? 5 : fallback,
+      ),
+    };
+    const timeoutPublisher = new OutboxPublisherService(
+      prisma as unknown as PrismaService,
+      queue as never,
+      timeoutConfig as never,
+    );
+    queue.add.mockReturnValue(new Promise(() => {}));
+    const now = new Date('2026-12-24T00:00:00Z');
+
+    await expect(timeoutPublisher.publishBatch(now)).resolves.toEqual({
+      published: 0,
+      failed: 1,
+    });
+
+    expect(prisma.outbox.updateMany).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: OutboxStatus.FAILED,
+          lastError: 'Redis queue publication timed out after 5ms',
           nextAttemptAt: new Date(now.getTime() + 1000),
           lockedAt: null,
         }),
@@ -193,6 +228,7 @@ describe('OutboxPublisherService', () => {
           id: 'outbox-id',
           status: OutboxStatus.PROCESSING,
           lockedAt: claimAt,
+          attempts: 1,
         },
       }),
     );
@@ -243,8 +279,69 @@ describe('OutboxPublisherService', () => {
           id: 'outbox-id',
           status: OutboxStatus.PROCESSING,
           lockedAt: claimAt,
+          attempts: 1,
         },
       }),
+    );
+  });
+
+  it('republishes a failed record with the same stable job id and records recovery', async () => {
+    const { publisher, prisma, queue, record } = createHarness();
+    const now = new Date('2026-12-24T00:00:00Z');
+    record.status = OutboxStatus.FAILED;
+    record.attempts = 1;
+    record.nextAttemptAt = new Date(now.getTime() - 1000);
+    record.lastError = 'Redis unavailable';
+
+    await expect(publisher.publishBatch(now)).resolves.toEqual({
+      published: 1,
+      failed: 0,
+    });
+
+    expect(prisma.outbox.updateMany).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: 'outbox-id',
+          status: OutboxStatus.FAILED,
+          OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }],
+        }),
+      }),
+    );
+    expect(queue.add).toHaveBeenCalledWith(
+      'execute-task',
+      { taskExecutionId: 'task-execution-id' },
+      { jobId: 'outbox-id' },
+    );
+    expect(prisma.outbox.updateMany).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: OutboxStatus.PUBLISHED,
+          lastError: null,
+          nextAttemptAt: null,
+        }),
+      }),
+    );
+  });
+
+  it('logs PostgreSQL connectivity failures without rejecting the cron cycle', async () => {
+    const { publisher, prisma } = createHarness();
+    const logger = (
+      publisher as unknown as {
+        logger: { error: (value: string) => void };
+      }
+    ).logger;
+    const errorLog = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+    prisma.outbox.findMany.mockRejectedValue(new Error('database unavailable'));
+
+    await expect(publisher.publishPending()).resolves.toBeUndefined();
+
+    expect(errorLog).toHaveBeenCalledWith(
+      expect.stringContaining('"event":"outbox.connectivity.failure"'),
+    );
+    expect(errorLog).toHaveBeenCalledWith(
+      expect.stringContaining('"dependency":"postgresql"'),
     );
   });
 });

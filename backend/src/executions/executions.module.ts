@@ -3,6 +3,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { AuthModule } from '../auth/auth.module.js';
 import { OrganizationsModule } from '../organizations/organizations.module.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
+import { DependencyModule } from '../dependency/dependency.module.js';
 import { ExecutionsController } from './executions.controller.js';
 import { ExecutionsService } from './executions.service.js';
 
@@ -14,6 +15,7 @@ import { ExecutionsService } from './executions.service.js';
     AuthModule,
     OrganizationsModule,
     PrismaModule,
+    DependencyModule,
   ],
   controllers: [ExecutionsController],
   providers: [ExecutionsService],

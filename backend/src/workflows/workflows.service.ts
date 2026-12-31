@@ -92,6 +92,7 @@ export class WorkflowsService {
           retryInitialDelaySeconds: true,
           retryMaxDelaySeconds: true,
           retryBackoffMultiplier: true,
+          retryJitterRatio: true,
         },
       });
       const dependencies = await transaction.taskDependency.findMany({
@@ -406,6 +407,7 @@ export class WorkflowsService {
               retryInitialDelaySeconds: true,
               retryMaxDelaySeconds: true,
               retryBackoffMultiplier: true,
+              retryJitterRatio: true,
             },
           },
         },
@@ -454,6 +456,7 @@ export class WorkflowsService {
             retryInitialDelaySeconds: task.retryInitialDelaySeconds,
             retryMaxDelaySeconds: task.retryMaxDelaySeconds,
             retryBackoffMultiplier: task.retryBackoffMultiplier,
+            retryJitterRatio: task.retryJitterRatio,
           },
         });
         taskIdMap.set(task.id, createdTask.id);
@@ -551,6 +554,7 @@ export class WorkflowsService {
     retryInitialDelaySeconds: number;
     retryMaxDelaySeconds: number;
     retryBackoffMultiplier: number;
+    retryJitterRatio: number;
   }): void {
     const taskLabel = `Task "${task.taskKey}"`;
 
@@ -636,6 +640,16 @@ export class WorkflowsService {
     ) {
       throw new UnprocessableEntityException(
         `${taskLabel} retryBackoffMultiplier must be between 1 and 10 with at most 2 decimal places`,
+      );
+    }
+    if (
+      !Number.isFinite(task.retryJitterRatio) ||
+      task.retryJitterRatio < 0 ||
+      task.retryJitterRatio > 1 ||
+      Number(task.retryJitterRatio.toFixed(4)) !== task.retryJitterRatio
+    ) {
+      throw new UnprocessableEntityException(
+        `${taskLabel} retryJitterRatio must be between 0 and 1 with at most 4 decimal places`,
       );
     }
   }
