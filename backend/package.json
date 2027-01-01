@@ -1,7 +1,7 @@
 {
   "name": "flowforge",
   "version": "0.0.1",
-  "description": "",
+  "description": "Distributed workflow orchestration for versioned, dependency-driven background processes.",
   "author": "",
   "private": true,
   "license": "UNLICENSED",

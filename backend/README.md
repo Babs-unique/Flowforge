@@ -1,9 +1,10 @@
-# FlowForge Backend
+# FlowForge Backend — Workflow Orchestration
 
-NestJS API, standalone scheduler, and standalone worker for the FlowForge
-multi-tenant workflow execution platform. PostgreSQL (via Prisma) is the source
-of truth for workflow, execution, lease, approval, event, and outbox state.
-Redis/BullMQ is at-least-once transport only.
+FlowForge is developer infrastructure for coordinating complete, multi-step
+background workflows. This backend comprises a NestJS API, a standalone
+scheduler, and standalone workers. PostgreSQL (via Prisma) is authoritative for
+workflow, execution, lease, approval, event, and outbox state; Redis/BullMQ is
+at-least-once message transport, not the orchestration source of truth.
 
 ## Architecture
 
@@ -533,9 +534,11 @@ outbox rows recoverable; connectivity restoration republishes due rows.
 
 ### Structured logs and correlation
 
-All processes emit JSON-compatible structured logs with timestamp, severity,
-service (`api`/`scheduler`/`worker`), environment, correlation/request IDs,
-trace/span IDs, and safe identifiers. The API accepts/generates `x-request-id`,
+Each process uses Nest's standard human-readable logger during bootstrap, then
+installs the structured logger for runtime output. Runtime logs are
+JSON-compatible and include timestamp, severity, service
+(`api`/`scheduler`/`worker`), environment, correlation/request IDs, trace/span
+IDs, and safe identifiers. The API accepts/generates `x-request-id`,
 `x-correlation-id`, and W3C `traceparent`. Creation persists correlation/trace
 IDs; scheduler/outbox/BullMQ job payloads/worker events propagate them.
 Successful `/health*` and `/metrics` probes do not emit access-log noise but are

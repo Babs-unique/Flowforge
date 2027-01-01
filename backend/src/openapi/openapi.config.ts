@@ -17,7 +17,9 @@ export function buildOpenApiConfig() {
     .setTitle('FlowForge API')
     .setDescription(
       [
-        'FlowForge is a multi-tenant workflow execution API built on NestJS, PostgreSQL, Redis/BullMQ, and Prisma.',
+        'FlowForge is developer infrastructure for orchestrating complete, multi-step background workflows. Define versioned task graphs and dependencies; FlowForge coordinates task readiness, distributed dispatch and execution, retries, approvals, and recovery.',
+        '',
+        'FlowForge is not a generic job queue or cron manager: PostgreSQL is the source of truth for workflow and execution state, while Redis/BullMQ transports task messages. The API, scheduler, and worker run as separate NestJS processes.',
         '',
         '## Response envelope',
         'JSON API endpoints return `{ "statusCode": number, "success": true, "data": ... }` on success.',

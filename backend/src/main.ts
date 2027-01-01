@@ -11,10 +11,8 @@ async function bootstrap() {
   // DTO validation policies.
   const app = await NestFactory.create(AppModule, {
     instrument: ObserveInstrument,
-    bufferLogs: true,
   });
   app.enableShutdownHooks();
-  app.get(ObservabilityService).installLogger(app);
   const config = app.get(ConfigService);
   configureApp(app, config);
 
@@ -24,5 +22,6 @@ async function bootstrap() {
 
   const port = config.getOrThrow<number>('PORT');
   await app.listen(port);
+  app.get(ObservabilityService).installLogger(app);
 }
 await bootstrap();

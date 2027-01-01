@@ -1,9 +1,13 @@
-# FlowForge
+# FlowForge — Distributed Workflow Orchestration
 
-FlowForge is a multi-tenant workflow execution platform. Teams define versioned
-workflow DAGs, publish immutable versions, run tasks on independent worker
-processes, pause or cancel runs, gate work on approvals, and inspect durable
-execution history and Prometheus metrics.
+> Define the workflow. FlowForge handles its execution, coordination, and
+> recovery.
+
+FlowForge is developer infrastructure for coordinating complete, multi-step
+background workflows. Teams define dependency graphs of tasks, publish
+immutable versions, and let the scheduler and workers handle readiness,
+parallel execution, retries, approvals, and recovery. It is not just a job
+queue, cron manager, or no-code automation builder.
 
 The backend is a NestJS/TypeScript application backed by PostgreSQL (Prisma) and
 Redis/BullMQ. It runs as three separately deployable processes:
@@ -80,7 +84,7 @@ sequenceDiagram
 │   ├── src/                   API, scheduler, worker, OpenAPI, observability
 │   ├── test/                  E2E suites and fixtures
 │   └── benchmarks/            Phase 9 local benchmark harness
-└── frontend/                  Reserved directory (no app in this repository yet)
+└── frontend/                  Frontend product brief (implementation not yet present)
 ```
 
 ## Quick start
@@ -168,9 +172,10 @@ pagination contract, and error status is described in Swagger and in
   heartbeat renewal, stale-worker rejection, and cooperative cancellation.
 - **Approvals** — handler key `approval.gate` creates a persistent approval
   request without holding a worker lease or database transaction.
-- **Observability** — structured JSON logs with correlation/trace context,
-  durable sanitized `WorkflowEvent` history, inspection endpoints, bounded
-  Prometheus metrics, and liveness/readiness/dependency probes on separate ports.
+- **Observability** — Nest-style bootstrap logs followed by structured JSON
+  runtime logs with correlation/trace context, durable sanitized
+  `WorkflowEvent` history, inspection endpoints, bounded Prometheus metrics,
+  and liveness/readiness/dependency probes on separate ports.
 
 ## Authentication in brief
 
