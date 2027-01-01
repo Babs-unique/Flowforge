@@ -1,0 +1,1291 @@
+{
+  "generatedAt": "2026-12-31T02:32:30.562Z",
+  "phase": "Phase 9 observability and performance",
+  "runId": "cc85f23d",
+  "methodology": {
+    "database": "Temporary isolated PostgreSQL database created for this run, migrated with prisma migrate deploy, and dropped afterwards.",
+    "redis": "Isolated temporary BullMQ queues using the configured local Redis instance and obliterated afterwards.",
+    "runtime": {
+      "node": "v26.13.1",
+      "platform": "linux",
+      "arch": "x64",
+      "cpus": 4
+    },
+    "durationMs": 75248.611,
+    "migrationsApplied": 10,
+    "caveats": [
+      "Single-process local benchmark; results are not production SLOs.",
+      "Outbox publication benchmark uses an in-memory no-op queue transport; Redis/BullMQ throughput is measured separately.",
+      "Query plans were measured on a disposable dataset containing an additional 5,000 synthetic workflow events."
+    ]
+  },
+  "memory": {
+    "start": {
+      "rss": 168120320,
+      "heapTotal": 67244032,
+      "heapUsed": 41622680,
+      "external": 7573088,
+      "arrayBuffers": 3043922
+    },
+    "end": {
+      "rss": 460754944,
+      "heapTotal": 291368960,
+      "heapUsed": 240020888,
+      "external": 15593136,
+      "arrayBuffers": 6510037
+    },
+    "peakRss": 460754944,
+    "rssDeltaBytes": 292634624,
+    "heapUsedDeltaBytes": 198398208
+  },
+  "scenarios": [
+    {
+      "name": "polling_empty_database_cycles",
+      "category": "polling",
+      "durationMs": 405.087,
+      "samples": {
+        "count": 10,
+        "totalMs": 405.087,
+        "meanMs": 40.509,
+        "minMs": 13.872,
+        "p50Ms": 19.839,
+        "p95Ms": 212.155,
+        "maxMs": 212.155,
+        "opsPerSec": 24.686
+      },
+      "queriesPerCycle": 0,
+      "note": "SchedulerLoopService poll on an empty isolated database"
+    },
+    {
+      "name": "polling_interval_guard_10000_ticks",
+      "category": "polling",
+      "durationMs": 104.212,
+      "totalTicks": 10000,
+      "perTickMs": 0.01042,
+      "opsPerSec": 95958.56
+    },
+    {
+      "name": "graph_topological_sort_chain_1000",
+      "category": "graph",
+      "durationMs": 188.697,
+      "nodes": 1000,
+      "iterations": 50,
+      "samples": {
+        "count": 50,
+        "totalMs": 188.697,
+        "meanMs": 3.774,
+        "minMs": 1.718,
+        "p50Ms": 4,
+        "p95Ms": 6.044,
+        "maxMs": 10.576,
+        "opsPerSec": 264.975
+      }
+    },
+    {
+      "name": "graph_topological_sort_chain_5000",
+      "category": "graph",
+      "durationMs": 147.401,
+      "nodes": 5000,
+      "iterations": 20,
+      "samples": {
+        "count": 20,
+        "totalMs": 147.401,
+        "meanMs": 7.37,
+        "minMs": 5.535,
+        "p50Ms": 7.055,
+        "p95Ms": 9.285,
+        "maxMs": 11.799,
+        "opsPerSec": 135.684
+      }
+    },
+    {
+      "name": "graph_build_from_database_deep",
+      "category": "graph",
+      "durationMs": 472.078,
+      "tasks": 100,
+      "edges": 99,
+      "iterations": 3,
+      "samples": {
+        "count": 3,
+        "totalMs": 472.078,
+        "meanMs": 157.359,
+        "minMs": 13.301,
+        "p50Ms": 29.194,
+        "p95Ms": 429.583,
+        "maxMs": 429.583,
+        "opsPerSec": 6.355
+      },
+      "queriesPerBuild": 2
+    },
+    {
+      "name": "graph_build_from_database_wide",
+      "category": "graph",
+      "durationMs": 72.272,
+      "tasks": 200,
+      "edges": 0,
+      "iterations": 3,
+      "samples": {
+        "count": 3,
+        "totalMs": 72.272,
+        "meanMs": 24.091,
+        "minMs": 18.674,
+        "p50Ms": 23.325,
+        "p95Ms": 30.274,
+        "maxMs": 30.274,
+        "opsPerSec": 41.51
+      },
+      "queriesPerBuild": 2
+    },
+    {
+      "name": "graph_build_from_database_diamond",
+      "category": "graph",
+      "durationMs": 63.802,
+      "tasks": 27,
+      "edges": 50,
+      "iterations": 3,
+      "samples": {
+        "count": 3,
+        "totalMs": 63.802,
+        "meanMs": 21.267,
+        "minMs": 18.518,
+        "p50Ms": 20.367,
+        "p95Ms": 24.918,
+        "maxMs": 24.918,
+        "opsPerSec": 47.02
+      },
+      "queriesPerBuild": 2
+    },
+    {
+      "name": "graph_build_from_database_large",
+      "category": "graph",
+      "durationMs": 172.936,
+      "tasks": 500,
+      "edges": 950,
+      "iterations": 3,
+      "samples": {
+        "count": 3,
+        "totalMs": 172.936,
+        "meanMs": 57.645,
+        "minMs": 39.33,
+        "p50Ms": 42.864,
+        "p95Ms": 90.742,
+        "maxMs": 90.742,
+        "opsPerSec": 17.347
+      },
+      "queriesPerBuild": 2
+    },
+    {
+      "name": "execution_create_transaction_10_tasks",
+      "category": "initialization",
+      "durationMs": 2136.378,
+      "iterations": 10,
+      "tasks": 10,
+      "samples": {
+        "count": 10,
+        "totalMs": 2136.378,
+        "meanMs": 213.638,
+        "minMs": 74.098,
+        "p50Ms": 200.573,
+        "p95Ms": 520.077,
+        "maxMs": 520.077,
+        "opsPerSec": 4.681
+      },
+      "queriesPerCall": 8,
+      "transactionsPerCall": 1
+    },
+    {
+      "name": "scheduler_initialize_and_dispatch_deep",
+      "category": "scheduler",
+      "durationMs": 352.555,
+      "tasks": 100,
+      "edges": 99,
+      "initializeMs": 300.687,
+      "initializeStats": {
+        "queries": 9,
+        "queryMs": 275.831,
+        "byOperation": {
+          "$queryRaw": 1,
+          "workflowExecution.updateMany": 1,
+          "workflowEvent.create": 1,
+          "workflowVersion.findFirst": 1,
+          "taskDependency.findMany": 1,
+          "taskExecution.createMany": 1,
+          "taskExecution.findMany": 1,
+          "taskExecution.updateMany": 1,
+          "workflowEvent.createMany": 1
+        },
+        "transactions": 1,
+        "transactionMs": 297.151,
+        "transactionDurations": {
+          "count": 1,
+          "totalMs": 297.151,
+          "meanMs": 297.151,
+          "minMs": 297.151,
+          "p50Ms": 297.151,
+          "p95Ms": 297.151,
+          "maxMs": 297.151,
+          "opsPerSec": 3.365
+        }
+      },
+      "dispatchMs": 51.869,
+      "dispatchStats": {
+        "queries": 6,
+        "queryMs": 39.171,
+        "byOperation": {
+          "$queryRaw": 1,
+          "taskExecution.findMany": 1,
+          "taskDependency.findMany": 1,
+          "taskExecution.updateMany": 1,
+          "outbox.createMany": 1,
+          "workflowEvent.createMany": 1
+        },
+        "transactions": 1,
+        "transactionMs": 50.723,
+        "transactionDurations": {
+          "count": 1,
+          "totalMs": 50.723,
+          "meanMs": 50.723,
+          "minMs": 50.723,
+          "p50Ms": 50.723,
+          "p95Ms": 50.723,
+          "maxMs": 50.723,
+          "opsPerSec": 19.715
+        }
+      },
+      "dispatchResult": {
+        "selected": 1,
+        "queued": 1
+      }
+    },
+    {
+      "name": "scheduler_initialize_and_dispatch_wide",
+      "category": "scheduler",
+      "durationMs": 1540.387,
+      "tasks": 200,
+      "edges": 0,
+      "initializeMs": 708.593,
+      "initializeStats": {
+        "queries": 9,
+        "queryMs": 668.945,
+        "byOperation": {
+          "$queryRaw": 1,
+          "workflowExecution.updateMany": 1,
+          "workflowEvent.create": 1,
+          "workflowVersion.findFirst": 1,
+          "taskDependency.findMany": 1,
+          "taskExecution.createMany": 1,
+          "taskExecution.findMany": 1,
+          "taskExecution.updateMany": 1,
+          "workflowEvent.createMany": 1
+        },
+        "transactions": 1,
+        "transactionMs": 708.326,
+        "transactionDurations": {
+          "count": 1,
+          "totalMs": 708.326,
+          "meanMs": 708.326,
+          "minMs": 708.326,
+          "p50Ms": 708.326,
+          "p95Ms": 708.326,
+          "maxMs": 708.326,
+          "opsPerSec": 1.412
+        }
+      },
+      "dispatchMs": 831.794,
+      "dispatchStats": {
+        "queries": 6,
+        "queryMs": 780.335,
+        "byOperation": {
+          "$queryRaw": 1,
+          "taskExecution.findMany": 1,
+          "taskDependency.findMany": 1,
+          "taskExecution.updateMany": 1,
+          "outbox.createMany": 1,
+          "workflowEvent.createMany": 1
+        },
+        "transactions": 1,
+        "transactionMs": 831.455,
+        "transactionDurations": {
+          "count": 1,
+          "totalMs": 831.455,
+          "meanMs": 831.455,
+          "minMs": 831.455,
+          "p50Ms": 831.455,
+          "p95Ms": 831.455,
+          "maxMs": 831.455,
+          "opsPerSec": 1.203
+        }
+      },
+      "dispatchResult": {
+        "selected": 200,
+        "queued": 200
+      }
+    },
+    {
+      "name": "scheduler_initialize_and_dispatch_diamond",
+      "category": "scheduler",
+      "durationMs": 194.977,
+      "tasks": 27,
+      "edges": 50,
+      "initializeMs": 135.132,
+      "initializeStats": {
+        "queries": 9,
+        "queryMs": 121.768,
+        "byOperation": {
+          "$queryRaw": 1,
+          "workflowExecution.updateMany": 1,
+          "workflowEvent.create": 1,
+          "workflowVersion.findFirst": 1,
+          "taskDependency.findMany": 1,
+          "taskExecution.createMany": 1,
+          "taskExecution.findMany": 1,
+          "taskExecution.updateMany": 1,
+          "workflowEvent.createMany": 1
+        },
+        "transactions": 1,
+        "transactionMs": 133.643,
+        "transactionDurations": {
+          "count": 1,
+          "totalMs": 133.643,
+          "meanMs": 133.643,
+          "minMs": 133.643,
+          "p50Ms": 133.643,
+          "p95Ms": 133.643,
+          "maxMs": 133.643,
+          "opsPerSec": 7.483
+        }
+      },
+      "dispatchMs": 59.846,
+      "dispatchStats": {
+        "queries": 6,
+        "queryMs": 44.319,
+        "byOperation": {
+          "$queryRaw": 1,
+          "taskExecution.findMany": 1,
+          "taskDependency.findMany": 1,
+          "taskExecution.updateMany": 1,
+          "outbox.createMany": 1,
+          "workflowEvent.createMany": 1
+        },
+        "transactions": 1,
+        "transactionMs": 59.52,
+        "transactionDurations": {
+          "count": 1,
+          "totalMs": 59.52,
+          "meanMs": 59.52,
+          "minMs": 59.52,
+          "p50Ms": 59.52,
+          "p95Ms": 59.52,
+          "maxMs": 59.52,
+          "opsPerSec": 16.801
+        }
+      },
+      "dispatchResult": {
+        "selected": 1,
+        "queued": 1
+      }
+    },
+    {
+      "name": "scheduler_initialize_and_dispatch_large",
+      "category": "scheduler",
+      "durationMs": 889.303,
+      "tasks": 500,
+      "edges": 950,
+      "initializeMs": 765.049,
+      "initializeStats": {
+        "queries": 9,
+        "queryMs": 746.725,
+        "byOperation": {
+          "$queryRaw": 1,
+          "workflowExecution.updateMany": 1,
+          "workflowEvent.create": 1,
+          "workflowVersion.findFirst": 1,
+          "taskDependency.findMany": 1,
+          "taskExecution.createMany": 1,
+          "taskExecution.findMany": 1,
+          "taskExecution.updateMany": 1,
+          "workflowEvent.createMany": 1
+        },
+        "transactions": 1,
+        "transactionMs": 764.778,
+        "transactionDurations": {
+          "count": 1,
+          "totalMs": 764.778,
+          "meanMs": 764.778,
+          "minMs": 764.778,
+          "p50Ms": 764.778,
+          "p95Ms": 764.778,
+          "maxMs": 764.778,
+          "opsPerSec": 1.308
+        }
+      },
+      "dispatchMs": 124.253,
+      "dispatchStats": {
+        "queries": 6,
+        "queryMs": 107.348,
+        "byOperation": {
+          "$queryRaw": 1,
+          "taskExecution.findMany": 1,
+          "taskDependency.findMany": 1,
+          "taskExecution.updateMany": 1,
+          "outbox.createMany": 1,
+          "workflowEvent.createMany": 1
+        },
+        "transactions": 1,
+        "transactionMs": 124.004,
+        "transactionDurations": {
+          "count": 1,
+          "totalMs": 124.004,
+          "meanMs": 124.004,
+          "minMs": 124.004,
+          "p50Ms": 124.004,
+          "p95Ms": 124.004,
+          "maxMs": 124.004,
+          "opsPerSec": 8.064
+        }
+      },
+      "dispatchResult": {
+        "selected": 25,
+        "queued": 25
+      }
+    },
+    {
+      "name": "scheduler_reconcile_release_successor",
+      "category": "scheduler",
+      "durationMs": 204.985,
+      "resultStatus": "RUNNING",
+      "successorStatus": "QUEUED",
+      "stats": {
+        "queries": 19,
+        "queryMs": 176.096,
+        "byOperation": {
+          "$queryRaw": 3,
+          "taskExecution.findMany": 7,
+          "taskDependency.findMany": 3,
+          "taskExecution.updateMany": 2,
+          "workflowEvent.create": 1,
+          "outbox.createMany": 1,
+          "workflowEvent.createMany": 1,
+          "workflowExecution.findUnique": 1
+        },
+        "transactions": 1,
+        "transactionMs": 203.825,
+        "transactionDurations": {
+          "count": 1,
+          "totalMs": 203.825,
+          "meanMs": 203.825,
+          "minMs": 203.825,
+          "p50Ms": 203.825,
+          "p95Ms": 203.825,
+          "maxMs": 203.825,
+          "opsPerSec": 4.906
+        }
+      }
+    },
+    {
+      "name": "scheduler_reconcile_aggregate_wide_200",
+      "category": "scheduler",
+      "durationMs": 121.242,
+      "resultStatus": "COMPLETED",
+      "tasks": 200,
+      "stats": {
+        "queries": 9,
+        "queryMs": 91.88,
+        "byOperation": {
+          "$queryRaw": 3,
+          "taskExecution.findMany": 3,
+          "workflowExecution.findUnique": 1,
+          "workflowExecution.updateMany": 1,
+          "workflowEvent.create": 1
+        },
+        "transactions": 1,
+        "transactionMs": 120.75,
+        "transactionDurations": {
+          "count": 1,
+          "totalMs": 120.75,
+          "meanMs": 120.75,
+          "minMs": 120.75,
+          "p50Ms": 120.75,
+          "p95Ms": 120.75,
+          "maxMs": 120.75,
+          "opsPerSec": 8.282
+        }
+      }
+    },
+    {
+      "name": "scheduler_reconcile_lock_contention_8_callers",
+      "category": "concurrency",
+      "durationMs": 668.505,
+      "callers": 8,
+      "callSamples": {
+        "count": 8,
+        "totalMs": 3739.401,
+        "meanMs": 467.425,
+        "minMs": 201.344,
+        "p50Ms": 503.227,
+        "p95Ms": 667.808,
+        "maxMs": 667.808,
+        "opsPerSec": 2.139
+      },
+      "results": [
+        "RUNNING",
+        "RUNNING",
+        "RUNNING",
+        "RUNNING",
+        "RUNNING",
+        "RUNNING",
+        "RUNNING",
+        "RUNNING"
+      ],
+      "stats": {
+        "queries": 31,
+        "queryMs": 764.267,
+        "byOperation": {
+          "$queryRaw": 14,
+          "taskExecution.findMany": 9,
+          "workflowExecution.findUnique": 8
+        },
+        "transactions": 8,
+        "transactionMs": 3737.262,
+        "transactionDurations": {
+          "count": 8,
+          "totalMs": 3737.262,
+          "meanMs": 467.158,
+          "minMs": 200.941,
+          "p50Ms": 502.954,
+          "p95Ms": 667.598,
+          "maxMs": 667.598,
+          "opsPerSec": 2.141
+        }
+      }
+    },
+    {
+      "name": "dependency_evaluate_set_1_edges",
+      "category": "dependency",
+      "durationMs": 18.436,
+      "edges": 1,
+      "iterations": 5000,
+      "samples": {
+        "count": 5000,
+        "totalMs": 18.436,
+        "meanMs": 0.004,
+        "minMs": 0.001,
+        "p50Ms": 0.003,
+        "p95Ms": 0.007,
+        "maxMs": 0.33,
+        "opsPerSec": 271208.888
+      },
+      "opsPerSec": 271208.888
+    },
+    {
+      "name": "dependency_evaluate_set_10_edges",
+      "category": "dependency",
+      "durationMs": 12.38,
+      "edges": 10,
+      "iterations": 2000,
+      "samples": {
+        "count": 2000,
+        "totalMs": 12.38,
+        "meanMs": 0.006,
+        "minMs": 0.004,
+        "p50Ms": 0.006,
+        "p95Ms": 0.009,
+        "maxMs": 0.22,
+        "opsPerSec": 161551.28
+      },
+      "opsPerSec": 161551.28
+    },
+    {
+      "name": "dependency_evaluate_set_100_edges",
+      "category": "dependency",
+      "durationMs": 17.648,
+      "edges": 100,
+      "iterations": 500,
+      "samples": {
+        "count": 500,
+        "totalMs": 17.648,
+        "meanMs": 0.035,
+        "minMs": 0.018,
+        "p50Ms": 0.036,
+        "p95Ms": 0.055,
+        "maxMs": 0.226,
+        "opsPerSec": 28332.013
+      },
+      "opsPerSec": 28332.013
+    },
+    {
+      "name": "dependency_evaluate_set_1000_edges",
+      "category": "dependency",
+      "durationMs": 27.187,
+      "edges": 1000,
+      "iterations": 100,
+      "samples": {
+        "count": 100,
+        "totalMs": 27.187,
+        "meanMs": 0.272,
+        "minMs": 0.17,
+        "p50Ms": 0.247,
+        "p95Ms": 0.418,
+        "maxMs": 0.461,
+        "opsPerSec": 3678.281
+      },
+      "opsPerSec": 3678.281
+    },
+    {
+      "name": "dependency_evaluate_database_diamond_join_25_predecessors",
+      "category": "dependency",
+      "durationMs": 329.788,
+      "iterations": 5,
+      "samples": {
+        "count": 5,
+        "totalMs": 329.788,
+        "meanMs": 65.958,
+        "minMs": 48.388,
+        "p50Ms": 68.518,
+        "p95Ms": 91.258,
+        "maxMs": 91.258,
+        "opsPerSec": 15.161
+      },
+      "lastCallStats": {
+        "queries": 5,
+        "queryMs": 49.039,
+        "byOperation": {
+          "taskExecution.findUnique": 1,
+          "taskDependency.findMany": 1,
+          "taskExecution.findMany": 1,
+          "taskExecution.updateMany": 1,
+          "workflowEvent.create": 1
+        },
+        "transactions": 1,
+        "transactionMs": 68.452,
+        "transactionDurations": {
+          "count": 1,
+          "totalMs": 68.452,
+          "meanMs": 68.452,
+          "minMs": 68.452,
+          "p50Ms": 68.452,
+          "p95Ms": 68.452,
+          "maxMs": 68.452,
+          "opsPerSec": 14.609
+        }
+      }
+    },
+    {
+      "name": "worker_claim_complete_concurrency_1",
+      "category": "worker",
+      "durationMs": 8043.456,
+      "tasks": 80,
+      "completed": 80,
+      "concurrency": 1,
+      "jobsPerSec": 9.946,
+      "stats": {
+        "queries": 960,
+        "queryMs": 6259.114,
+        "byOperation": {
+          "$queryRaw": 240,
+          "worker.upsert": 80,
+          "taskExecution.updateMany": 160,
+          "executionLease.create": 80,
+          "taskAttempt.create": 80,
+          "workflowEvent.create": 160,
+          "taskExecution.findUnique": 80,
+          "taskAttempt.updateMany": 80
+        },
+        "transactions": 160,
+        "transactionMs": 8017.34,
+        "transactionDurations": {
+          "count": 160,
+          "totalMs": 8017.34,
+          "meanMs": 50.108,
+          "minMs": 22.451,
+          "p50Ms": 38.907,
+          "p95Ms": 121.791,
+          "maxMs": 252.753,
+          "opsPerSec": 19.957
+        }
+      }
+    },
+    {
+      "name": "worker_claim_complete_concurrency_4",
+      "category": "worker",
+      "durationMs": 5112.052,
+      "tasks": 80,
+      "completed": 80,
+      "concurrency": 4,
+      "jobsPerSec": 15.649,
+      "stats": {
+        "queries": 960,
+        "queryMs": 17618.019,
+        "byOperation": {
+          "$queryRaw": 240,
+          "worker.upsert": 80,
+          "taskExecution.updateMany": 160,
+          "executionLease.create": 80,
+          "taskAttempt.create": 80,
+          "workflowEvent.create": 160,
+          "taskExecution.findUnique": 80,
+          "taskAttempt.updateMany": 80
+        },
+        "transactions": 160,
+        "transactionMs": 20309.031,
+        "transactionDurations": {
+          "count": 160,
+          "totalMs": 20309.031,
+          "meanMs": 126.931,
+          "minMs": 43.36,
+          "p50Ms": 104.298,
+          "p95Ms": 323.122,
+          "maxMs": 457.978,
+          "opsPerSec": 7.878
+        }
+      }
+    },
+    {
+      "name": "worker_claim_complete_concurrency_8",
+      "category": "worker",
+      "durationMs": 5314.605,
+      "tasks": 80,
+      "completed": 80,
+      "concurrency": 8,
+      "jobsPerSec": 15.053,
+      "stats": {
+        "queries": 960,
+        "queryMs": 38735.716,
+        "byOperation": {
+          "$queryRaw": 240,
+          "worker.upsert": 80,
+          "taskExecution.updateMany": 160,
+          "executionLease.create": 80,
+          "taskAttempt.create": 80,
+          "workflowEvent.create": 160,
+          "taskExecution.findUnique": 80,
+          "taskAttempt.updateMany": 80
+        },
+        "transactions": 160,
+        "transactionMs": 41769.353,
+        "transactionDurations": {
+          "count": 160,
+          "totalMs": 41769.353,
+          "meanMs": 261.058,
+          "minMs": 39.88,
+          "p50Ms": 244.018,
+          "p95Ms": 492.434,
+          "maxMs": 645.617,
+          "opsPerSec": 3.831
+        }
+      }
+    },
+    {
+      "name": "worker_heartbeat_concurrency_20",
+      "category": "worker",
+      "durationMs": 1272.694,
+      "tasks": 20,
+      "renewalsPerSec": 15.715,
+      "stats": {
+        "queries": 80,
+        "queryMs": 9942.254,
+        "byOperation": {
+          "$queryRaw": 40,
+          "taskAttempt.updateMany": 20,
+          "worker.updateMany": 20
+        },
+        "transactions": 20,
+        "transactionMs": 18084.32,
+        "transactionDurations": {
+          "count": 20,
+          "totalMs": 18084.32,
+          "meanMs": 904.216,
+          "minMs": 327.026,
+          "p50Ms": 945.15,
+          "p95Ms": 1250.296,
+          "maxMs": 1269.656,
+          "opsPerSec": 1.106
+        }
+      }
+    },
+    {
+      "name": "worker_claim_lock_contention_8_callers",
+      "category": "concurrency",
+      "durationMs": 412.111,
+      "callers": 8,
+      "successfulClaims": 1,
+      "callSamples": {
+        "count": 8,
+        "totalMs": 2256.917,
+        "meanMs": 282.115,
+        "minMs": 145.006,
+        "p50Ms": 267.756,
+        "p95Ms": 411.317,
+        "maxMs": 411.317,
+        "opsPerSec": 3.545
+      },
+      "stats": {
+        "queries": 21,
+        "queryMs": 1797.931,
+        "byOperation": {
+          "$queryRaw": 16,
+          "worker.upsert": 1,
+          "taskExecution.updateMany": 1,
+          "executionLease.create": 1,
+          "taskAttempt.create": 1,
+          "workflowEvent.create": 1
+        },
+        "transactions": 8,
+        "transactionMs": 2256.326,
+        "transactionDurations": {
+          "count": 8,
+          "totalMs": 2256.326,
+          "meanMs": 282.041,
+          "minMs": 144.709,
+          "p50Ms": 267.725,
+          "p95Ms": 411.246,
+          "maxMs": 411.246,
+          "opsPerSec": 3.546
+        }
+      }
+    },
+    {
+      "name": "scheduler_retry_promotion_40_due_tasks",
+      "category": "recovery",
+      "durationMs": 497.711,
+      "resultStatus": "RUNNING",
+      "statuses": {
+        "QUEUED": 40
+      },
+      "stats": {
+        "queries": 51,
+        "queryMs": 452.369,
+        "byOperation": {
+          "$queryRaw": 3,
+          "workflowEvent.create": 40,
+          "taskExecution.findMany": 3,
+          "taskDependency.findMany": 1,
+          "taskExecution.updateMany": 1,
+          "outbox.createMany": 1,
+          "workflowEvent.createMany": 1,
+          "workflowExecution.findUnique": 1
+        },
+        "transactions": 1,
+        "transactionMs": 496.104,
+        "transactionDurations": {
+          "count": 1,
+          "totalMs": 496.104,
+          "meanMs": 496.104,
+          "minMs": 496.104,
+          "p50Ms": 496.104,
+          "p95Ms": 496.104,
+          "maxMs": 496.104,
+          "opsPerSec": 2.016
+        }
+      }
+    },
+    {
+      "name": "scheduler_expired_lease_recovery_20_tasks",
+      "category": "recovery",
+      "durationMs": 508.295,
+      "resultStatus": "RUNNING",
+      "timedOutAttempts": 20,
+      "statuses": {
+        "RETRY_WAIT": 20
+      },
+      "stats": {
+        "queries": 87,
+        "queryMs": 456.464,
+        "byOperation": {
+          "$queryRaw": 3,
+          "taskAttempt.updateMany": 20,
+          "taskExecution.updateMany": 20,
+          "workflowEvent.create": 40,
+          "taskExecution.findMany": 3,
+          "workflowExecution.findUnique": 1
+        },
+        "transactions": 1,
+        "transactionMs": 507.425,
+        "transactionDurations": {
+          "count": 1,
+          "totalMs": 507.425,
+          "meanMs": 507.425,
+          "minMs": 507.425,
+          "p50Ms": 507.425,
+          "p95Ms": 507.425,
+          "maxMs": 507.425,
+          "opsPerSec": 1.971
+        }
+      }
+    },
+    {
+      "name": "outbox_publish_batch_80_rows",
+      "category": "outbox",
+      "durationMs": 1090.374,
+      "published": 80,
+      "failed": 0,
+      "addedJobs": 80,
+      "publicationsPerSec": 73.369,
+      "queriesPerPublication": 2.04,
+      "stats": {
+        "queries": 163,
+        "queryMs": 998.195,
+        "byOperation": {
+          "outbox.findMany": 1,
+          "taskExecution.findMany": 1,
+          "outbox.updateMany": 160,
+          "workflowEvent.createMany": 1
+        },
+        "transactions": 1,
+        "transactionMs": 440.153,
+        "transactionDurations": {
+          "count": 1,
+          "totalMs": 440.153,
+          "meanMs": 440.153,
+          "minMs": 440.153,
+          "p50Ms": 440.153,
+          "p95Ms": 440.153,
+          "maxMs": 440.153,
+          "opsPerSec": 2.272
+        }
+      }
+    },
+    {
+      "name": "outbox_empty_batch_poll",
+      "category": "outbox",
+      "durationMs": 5.332,
+      "result": {
+        "published": 0,
+        "failed": 0
+      },
+      "stats": {
+        "queries": 1,
+        "queryMs": 4.681,
+        "byOperation": {
+          "outbox.findMany": 1
+        },
+        "transactions": 0,
+        "transactionMs": 0,
+        "transactionDurations": {
+          "count": 0,
+          "totalMs": 0,
+          "meanMs": 0,
+          "minMs": 0,
+          "p50Ms": 0,
+          "p95Ms": 0,
+          "maxMs": 0,
+          "opsPerSec": 0
+        }
+      }
+    },
+    {
+      "name": "bullmq_queue_add_sequential_200",
+      "category": "redis",
+      "durationMs": 512.189,
+      "jobs": 200,
+      "jobsPerSec": 390.481
+    },
+    {
+      "name": "bullmq_queue_add_bulk_200",
+      "category": "redis",
+      "durationMs": 147.323,
+      "jobs": 200,
+      "jobsPerSec": 1357.559
+    },
+    {
+      "name": "bullmq_worker_consume_200_concurrency_10",
+      "category": "redis",
+      "durationMs": 512.547,
+      "jobs": 200,
+      "completed": 200,
+      "jobsPerSec": 390.208
+    },
+    {
+      "name": "inspection_summary",
+      "category": "inspection",
+      "durationMs": 25.891,
+      "queryCount": 2,
+      "transactionCount": 0,
+      "result": {
+        "tasks": 80,
+        "attempts": 80
+      }
+    },
+    {
+      "name": "inspection_tasks_limit_20",
+      "category": "inspection",
+      "durationMs": 92.907,
+      "queryCount": 4,
+      "transactionCount": 0,
+      "result": {
+        "returned": 20,
+        "total": 80
+      }
+    },
+    {
+      "name": "inspection_tasks_limit_80",
+      "category": "inspection",
+      "durationMs": 73.543,
+      "queryCount": 4,
+      "transactionCount": 0,
+      "result": {
+        "returned": 80,
+        "total": 80
+      }
+    },
+    {
+      "name": "inspection_task_attempts",
+      "category": "inspection",
+      "durationMs": 25.937,
+      "queryCount": 3,
+      "transactionCount": 0,
+      "result": {
+        "attempts": 1
+      }
+    },
+    {
+      "name": "inspection_branches_diamond",
+      "category": "inspection",
+      "durationMs": 28.943,
+      "queryCount": 4,
+      "transactionCount": 0,
+      "result": {
+        "branches": 27,
+        "skipped": 0
+      }
+    },
+    {
+      "name": "inspection_events_page_limit_20",
+      "category": "inspection",
+      "durationMs": 25.621,
+      "queryCount": 4,
+      "transactionCount": 0,
+      "result": {
+        "returned": 20,
+        "total": 322,
+        "hasMore": true,
+        "hasNextCursor": true
+      }
+    },
+    {
+      "name": "inspection_events_cursor_next_page",
+      "category": "inspection",
+      "durationMs": 25.782,
+      "queryCount": 5,
+      "transactionCount": 0,
+      "result": {
+        "returned": 20,
+        "hasMore": true
+      }
+    },
+    {
+      "name": "inspection_execution_get",
+      "category": "inspection",
+      "durationMs": 85.779,
+      "queryCount": 3,
+      "transactionCount": 0,
+      "result": {
+        "tasks": 80
+      }
+    },
+    {
+      "name": "query_plan_event_pagination_indexed",
+      "category": "query-plan",
+      "durationMs": 5.653,
+      "executionTimeMs": 0.191,
+      "planningTimeMs": 0.257,
+      "nodes": [
+        {
+          "nodeType": "Limit",
+          "actualRows": 21,
+          "actualTotalTimeMs": 0.087
+        },
+        {
+          "nodeType": "Index Scan",
+          "indexName": "WorkflowEvent_workflowExecutionId_occurredAt_id_idx",
+          "relationName": "WorkflowEvent",
+          "actualRows": 21,
+          "actualTotalTimeMs": 0.078
+        }
+      ]
+    },
+    {
+      "name": "query_plan_event_pagination_cursor_indexed",
+      "category": "query-plan",
+      "durationMs": 5.127,
+      "executionTimeMs": 1.792,
+      "planningTimeMs": 0.533,
+      "nodes": [
+        {
+          "nodeType": "Limit",
+          "actualRows": 21,
+          "actualTotalTimeMs": 1.693
+        },
+        {
+          "nodeType": "Index Scan",
+          "indexName": "WorkflowEvent_workflowExecutionId_occurredAt_id_idx",
+          "relationName": "WorkflowEvent",
+          "actualRows": 21,
+          "actualTotalTimeMs": 1.684,
+          "rowsRemovedByFilter": 2662
+        }
+      ]
+    },
+    {
+      "name": "query_plan_event_type_filter_indexed",
+      "category": "query-plan",
+      "durationMs": 3.74,
+      "executionTimeMs": 0.22,
+      "planningTimeMs": 0.463,
+      "nodes": [
+        {
+          "nodeType": "Limit",
+          "actualRows": 21,
+          "actualTotalTimeMs": 0.145
+        },
+        {
+          "nodeType": "Index Only Scan",
+          "indexName": "WorkflowEvent_workflowExecutionId_eventType_occurredAt_id_idx",
+          "relationName": "WorkflowEvent",
+          "actualRows": 21,
+          "actualTotalTimeMs": 0.137
+        }
+      ]
+    },
+    {
+      "name": "query_plan_task_list_indexed",
+      "category": "query-plan",
+      "durationMs": 6.843,
+      "executionTimeMs": 1.858,
+      "planningTimeMs": 1.274,
+      "nodes": [
+        {
+          "nodeType": "Limit",
+          "actualRows": 50,
+          "actualTotalTimeMs": 1.58
+        },
+        {
+          "nodeType": "Sort",
+          "actualRows": 50,
+          "actualTotalTimeMs": 1.542
+        },
+        {
+          "nodeType": "Nested Loop",
+          "actualRows": 80,
+          "actualTotalTimeMs": 1.101
+        },
+        {
+          "nodeType": "Index Scan",
+          "indexName": "TaskExecution_workflowExecutionId_taskDefinitionId_key",
+          "relationName": "TaskExecution",
+          "actualRows": 80,
+          "actualTotalTimeMs": 0.251
+        },
+        {
+          "nodeType": "Index Scan",
+          "indexName": "TaskDefinition_id_workflowVersionId_key",
+          "relationName": "TaskDefinition",
+          "actualRows": 1,
+          "actualTotalTimeMs": 0.008
+        }
+      ]
+    },
+    {
+      "name": "query_plan_outbox_due_candidates_indexed",
+      "category": "query-plan",
+      "durationMs": 8.655,
+      "executionTimeMs": 0.268,
+      "planningTimeMs": 0.808,
+      "nodes": [
+        {
+          "nodeType": "Limit",
+          "actualRows": 1,
+          "actualTotalTimeMs": 0.194
+        },
+        {
+          "nodeType": "Sort",
+          "actualRows": 1,
+          "actualTotalTimeMs": 0.19
+        },
+        {
+          "nodeType": "Seq Scan",
+          "relationName": "Outbox",
+          "actualRows": 1,
+          "actualTotalTimeMs": 0.144,
+          "rowsRemovedByFilter": 82
+        }
+      ]
+    },
+    {
+      "name": "query_plan_scheduler_pending_poll_indexed",
+      "category": "query-plan",
+      "durationMs": 6.267,
+      "executionTimeMs": 0.173,
+      "planningTimeMs": 0.225,
+      "nodes": [
+        {
+          "nodeType": "Limit",
+          "actualRows": 10,
+          "actualTotalTimeMs": 0.118
+        },
+        {
+          "nodeType": "Sort",
+          "actualRows": 10,
+          "actualTotalTimeMs": 0.111
+        },
+        {
+          "nodeType": "Seq Scan",
+          "relationName": "WorkflowExecution",
+          "actualRows": 10,
+          "actualTotalTimeMs": 0.038,
+          "rowsRemovedByFilter": 21
+        }
+      ]
+    },
+    {
+      "name": "query_plan_event_pagination_without_composite_index",
+      "category": "query-plan",
+      "durationMs": 12.317,
+      "note": "Measured after dropping the Phase 9 composite index in the temporary benchmark database",
+      "executionTimeMs": 7.435,
+      "planningTimeMs": 0.798,
+      "nodes": [
+        {
+          "nodeType": "Limit",
+          "actualRows": 21,
+          "actualTotalTimeMs": 7.216
+        },
+        {
+          "nodeType": "Sort",
+          "actualRows": 21,
+          "actualTotalTimeMs": 7.172
+        },
+        {
+          "nodeType": "Index Scan",
+          "indexName": "WorkflowEvent_workflowExecutionId_eventType_occurredAt_id_idx",
+          "relationName": "WorkflowEvent",
+          "actualRows": 5322,
+          "actualTotalTimeMs": 4.134
+        }
+      ]
+    },
+    {
+      "name": "workflow_event_indexes",
+      "category": "query-plan",
+      "durationMs": 0,
+      "indexes": [
+        {
+          "indexname": "WorkflowEvent_pkey",
+          "indexdef": "CREATE UNIQUE INDEX \"WorkflowEvent_pkey\" ON public.\"WorkflowEvent\" USING btree (id)"
+        },
+        {
+          "indexname": "WorkflowEvent_taskExecutionId_idx",
+          "indexdef": "CREATE INDEX \"WorkflowEvent_taskExecutionId_idx\" ON public.\"WorkflowEvent\" USING btree (\"taskExecutionId\")"
+        },
+        {
+          "indexname": "WorkflowEvent_workflowExecutionId_eventType_occurredAt_id_idx",
+          "indexdef": "CREATE INDEX \"WorkflowEvent_workflowExecutionId_eventType_occurredAt_id_idx\" ON public.\"WorkflowEvent\" USING btree (\"workflowExecutionId\", \"eventType\", \"occurredAt\", id)"
+        },
+        {
+          "indexname": "WorkflowEvent_workflowExecutionId_occurredAt_id_idx",
+          "indexdef": "CREATE INDEX \"WorkflowEvent_workflowExecutionId_occurredAt_id_idx\" ON public.\"WorkflowEvent\" USING btree (\"workflowExecutionId\", \"occurredAt\", id)"
+        }
+      ]
+    }
+  ]
+}

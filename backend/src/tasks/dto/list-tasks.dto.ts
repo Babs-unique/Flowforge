@@ -1,7 +1,16 @@
+import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsInt, IsOptional, Max, Min } from 'class-validator';
 
 export class ListTasksDto {
+  @ApiPropertyOptional({
+    type: 'integer',
+    description: '1-based page number.',
+    example: 1,
+    minimum: 1,
+    maximum: 1_000_000,
+    default: 1,
+  })
   @Type(() => Number)
   @IsOptional()
   @IsInt()
@@ -9,6 +18,14 @@ export class ListTasksDto {
   @Max(1_000_000)
   page = 1;
 
+  @ApiPropertyOptional({
+    type: 'integer',
+    description: 'Page size.',
+    example: 20,
+    minimum: 1,
+    maximum: 100,
+    default: 20,
+  })
   @Type(() => Number)
   @IsOptional()
   @IsInt()

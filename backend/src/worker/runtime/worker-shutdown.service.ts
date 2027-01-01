@@ -3,9 +3,11 @@ import {
   Logger,
   OnApplicationShutdown,
   OnModuleDestroy,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { INestApplicationContext } from '@nestjs/common';
+import { HealthService } from '../../observability/health/health.service.js';
 
 export const WORKER_SHUTDOWN_SIGNALS = ['SIGTERM', 'SIGINT'] as const;
 
@@ -24,7 +26,10 @@ export class WorkerShutdownService
   private shutdownStarted = false;
   private timeout: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(config: ConfigService) {
+  constructor(
+    config: ConfigService,
+    @Optional() private readonly health?: HealthService,
+  ) {
     this.gracePeriodMs = config.getOrThrow<number>(
       'WORKER_SHUTDOWN_GRACE_PERIOD_MS',
     );
@@ -33,6 +38,7 @@ export class WorkerShutdownService
   onModuleDestroy(): void {
     if (this.shutdownStarted) return;
     this.shutdownStarted = true;
+    this.health?.markShuttingDown();
     this.logger.log(
       `Worker is draining active jobs (grace period: ${this.gracePeriodMs}ms)`,
     );

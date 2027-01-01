@@ -1,7 +1,7 @@
 {
   "name": "flowforge",
   "version": "0.0.1",
-  "description": "",
+  "description": "Distributed workflow orchestration for versioned, dependency-driven background processes.",
   "author": "",
   "private": true,
   "license": "UNLICENSED",
@@ -32,10 +32,12 @@
     "prisma:format": "npx prisma format",
     "prisma:migrate:deploy": "npx prisma migrate deploy",
     "prisma:migrate:reset": "npx prisma migrate reset",
-    "seed:manual": "tsx prisma/seed-manual.ts",
-    "worker:reconcile-attempt": "tsx prisma/reconcile-orphaned-attempt.ts",
+    "seed:manual": "tsx prisma/scripts/seed-manual.ts",
+    "worker:reconcile-attempt": "tsx prisma/scripts/reconcile-orphaned-attempt.ts",
     "postman:build": "node postman/build-manual-collection.mjs",
-    "postman:test": "newman run 'postman/FlowForge Manual API.postman_collection.json' --environment test-data/manual-api.postman_environment.json --bail"
+    "postman:test": "newman run 'postman/FlowForge Manual API.postman_collection.json' --environment test-data/manual-api.postman_environment.json --bail",
+    "benchmark:phase9": "tsx benchmarks/phase9-benchmarks.ts",
+    "benchmark": "tsx benchmarks/phase9-benchmarks.ts"
   },
   "dependencies": {
     "@nestjs/bullmq": "^12.1.0",

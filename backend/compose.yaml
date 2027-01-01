@@ -1,70 +1,42 @@
-# Comments are provided throughout this file to help you get started.
-# If you need more help, visit the Docker Compose reference guide at
-# https://docs.docker.com/go/compose-spec-reference/
-
-# Here the instructions define your application as a service called "server".
-# This service is built from the Dockerfile in the current directory.
-# You can add other services your application may depend on here, such as a
-# database or a cache. For examples, see the Awesome Compose repository:
-# https://github.com/docker/awesome-compose
-
-# services:
-#   server:
-#     build:
-#       context: .
-#     command: npm run start:dev
-#     environment:
-#       NODE_ENV: development
-#       DATABASE_URL: ${DATABASE_URL}
-#     ports:
-#       - "3040:3040"
-#     depends_on:
-#       db:
-#         condition: service_healthy
-#     develop:
-#       watch:
-#         - action: sync
-#           path: ./src
-#           target: /usr/src/app/src
-#           initial_sync: true
-#         - action: rebuild
-#           path: package.json
-#         - action: rebuild
-#           path: package-lock.json
-#         - action: sync
-#           path: ./prisma
-#           target: /usr/src/app/prisma
-#           initial_sync: true
+# Local infrastructure for FlowForge: PostgreSQL and Redis.
+# Start with: docker compose up -d db redis
+# The API, scheduler, and worker are run from Node (npm scripts) or separate
+# containers using the image built from ./Dockerfile.
 
 services:
   db:
     image: postgres:16-alpine
-    restart: always
+    restart: unless-stopped
     ports:
-      - "5432:5432"
+      - "${DB_PORT:-5432}:5432"
     environment:
-      POSTGRES_USER: ${DB_USER}
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
-      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      POSTGRES_DB: ${DB_NAME:-flowforge}
     volumes:
       - db-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
+
   redis:
-        image: redis:latest
-        container_name: my-redis
-        ports:
-            - '6379:6379'
-        volumes:
-            - redis-data:/data
-        environment:
-            - REDIS_ARGS="--requirepass ${REDIS_PASSWORD} --appendonly yes"
-        restart: unless-stopped
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
 volumes:
   db-data:
   redis-data:
-      driver: local

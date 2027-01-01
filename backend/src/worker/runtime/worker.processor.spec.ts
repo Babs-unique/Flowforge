@@ -1,5 +1,5 @@
 import type { Job } from 'bullmq';
-import { TASK_EXECUTION_JOB } from '../../scheduler/scheduler.constants.js';
+import { TASK_EXECUTION_JOB } from '../../scheduler/constants/scheduler.constants.js';
 import { TaskResultSerializationError } from '../execution/task-execution.errors.js';
 import {
   validateTaskExecutionJob,

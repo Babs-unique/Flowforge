@@ -205,6 +205,8 @@ model WorkflowExecution {
   organizationId    String                  @db.Uuid
   workflowVersionId String                  @db.Uuid
   status            WorkflowExecutionStatus @default(PENDING)
+  correlationId     String?                 @db.VarChar(128)
+  traceId           String?                 @db.VarChar(32)
   input             Json?                   @db.JsonB
   result            Json?                   @db.JsonB
   error             Json?                   @db.JsonB
@@ -336,7 +338,8 @@ model WorkflowEvent {
   workflowExecution   WorkflowExecution @relation(fields: [workflowExecutionId], references: [id], onDelete: Restrict)
   taskExecution       TaskExecution?    @relation(fields: [taskExecutionId, workflowExecutionId], references: [id, workflowExecutionId], onDelete: Restrict)
 
-  @@index([workflowExecutionId, occurredAt])
+  @@index([workflowExecutionId, occurredAt, id])
+  @@index([workflowExecutionId, eventType, occurredAt, id])
   @@index([taskExecutionId])
 }
 

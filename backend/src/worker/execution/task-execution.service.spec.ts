@@ -4,7 +4,7 @@ import {
   TaskExecutionStatus,
   WorkflowExecutionStatus,
 } from '../../generated/prisma/client.js';
-import type { PrismaService } from '../../prisma/prisma.service.js';
+import type { PrismaService } from '../../prisma/services/prisma.service.js';
 import {
   NonRetryableTaskError,
   RetryableTaskError,

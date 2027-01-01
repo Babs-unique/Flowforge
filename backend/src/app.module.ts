@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { createObserveModule } from '@nestjs/observe';
@@ -7,7 +7,7 @@ import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { AuthModule } from './auth/auth.module.js';
 import { TrustedOriginGuard } from './auth/guards/trusted-origin.guard.js';
-import { validateEnvironment } from './config/env.validation.js';
+import { validateEnvironment } from './config/env/env.validation.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { OrganizationsModule } from './organizations/organizations.module.js';
 import { TasksModule } from './tasks/tasks.module.js';
@@ -16,6 +16,9 @@ import { GraphModule } from './graph/graph.module.js';
 import { ExecutionsModule } from './executions/executions.module.js';
 import { ApprovalsModule } from './approvals/approvals.module.js';
 import { DependencyModule } from './dependency/dependency.module.js';
+import { ObservabilityController } from './observability/controllers/observability.controller.js';
+import { ObservabilityModule } from './observability/core/observability.module.js';
+import { RequestContextMiddleware } from './observability/logging/request-context.middleware.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -55,10 +58,12 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     ApprovalsModule,
     GraphModule,
     DependencyModule,
+    ObservabilityModule.forRoot('api'),
   ],
-  controllers: [AppController],
+  controllers: [AppController, ObservabilityController],
   providers: [
     AppService,
+    RequestContextMiddleware,
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,
@@ -69,4 +74,8 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     },
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(RequestContextMiddleware).forRoutes('*');
+  }
+}

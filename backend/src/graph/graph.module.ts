@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
-import { GraphService } from './graph.service.js';
+import { GraphService } from './services/graph.service.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
-import { WorkflowGraphService } from './workflowGraph.service.js';
+import { WorkflowGraphService } from './services/workflowGraph.service.js';
 
 // Graph services build and validate the DAG used by publication and scheduling.
 @Module({

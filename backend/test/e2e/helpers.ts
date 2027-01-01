@@ -1,12 +1,11 @@
-import { ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import cookieParser from 'cookie-parser';
 import type { INestApplication } from '@nestjs/common';
 import type { App } from 'supertest/types.js';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
-import { PrismaService } from '../../src/prisma/prisma.service.js';
-import { TransformInterceptor } from '../../src/transform/transform.interceptor.js';
+import { configureApp } from '../../src/bootstrap/configure-app.js';
+import { setupOpenApi } from '../../src/openapi/openapi.config.js';
+import { PrismaService } from '../../src/prisma/services/prisma.service.js';
 
 export interface E2eContext {
   app: INestApplication<App>;
@@ -25,15 +24,12 @@ export async function createE2eContext(): Promise<E2eContext> {
     imports: [AppModule],
   }).compile();
   const app = module.createNestApplication();
-  app.use(cookieParser());
-  app.useGlobalInterceptors(new TransformInterceptor());
-  app.useGlobalPipes(
-    new ValidationPipe({
-      transform: true,
-      whitelist: true,
-      forbidNonWhitelisted: true,
-    }),
-  );
+  configureApp(app);
+  // Swagger routes must be registered before Nest installs its fallback 404
+  // handler during init, matching the production bootstrap order.
+  if (process.env.SWAGGER_ENABLED !== 'false') {
+    setupOpenApi(app);
+  }
   await app.init();
 
   return {

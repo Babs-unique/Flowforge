@@ -1,7 +1,7 @@
 import { BadRequestException, ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import type { OrganizationRequest } from '../types/organization-request.js';
-import { OrganizationsService } from '../organizations.service.js';
+import { OrganizationsService } from '../services/organizations.service.js';
 import { OrganizationMembershipGuard } from './organization-membership.guard.js';
 
 describe('OrganizationMembershipGuard', () => {
