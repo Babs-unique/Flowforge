@@ -6,8 +6,8 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { PrismaService } from '../../prisma/prisma.service.js';
-import { ACCESS_COOKIE_NAME } from '../auth.cookies.js';
+import { PrismaService } from '../../prisma/services/prisma.service.js';
+import { ACCESS_COOKIE_NAME } from '../services/auth.cookies.js';
 import type { AuthenticatedRequest } from '../types/authenticated-request.js';
 import { isTokenClaims } from '../types/auth-tokens.js';
 

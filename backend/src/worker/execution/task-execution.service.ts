@@ -8,13 +8,13 @@ import {
   WorkerStatus,
   WorkflowExecutionStatus,
 } from '../../generated/prisma/client.js';
-import { PrismaService } from '../../prisma/prisma.service.js';
+import { PrismaService } from '../../prisma/services/prisma.service.js';
 import {
   calculateRetryDelayMs,
   hasRetryAttemptRemaining,
-} from '../../tasks/retry-policy.js';
-import { appendWorkflowEvent } from '../../observability/audit.js';
-import { recordTaskTransition } from '../../observability/metrics.js';
+} from '../../tasks/policies/retry-policy.js';
+import { appendWorkflowEvent } from '../../observability/audit/audit.js';
+import { recordTaskTransition } from '../../observability/metrics/metrics.js';
 import {
   TaskLifecycleWriteConflictError,
   TaskHeartbeatError,

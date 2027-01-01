@@ -13,17 +13,17 @@ import {
   WorkflowExecutionStatus,
   WorkflowVersionStatus,
 } from '../src/generated/prisma/client.js';
-import { PrismaService } from '../src/prisma/prisma.service.js';
-import { DependencyService } from '../src/dependency/dependency.service.js';
-import { evaluateDependencySet } from '../src/dependency/dependency-evaluator.js';
-import { ExecutionsService } from '../src/executions/executions.service.js';
+import { PrismaService } from '../src/prisma/services/prisma.service.js';
+import { DependencyService } from '../src/dependency/services/dependency.service.js';
+import { evaluateDependencySet } from '../src/dependency/evaluators/dependency-evaluator.js';
+import { ExecutionsService } from '../src/executions/services/executions.service.js';
 import { ListExecutionEventsDto } from '../src/executions/dto/list-execution-events.dto.js';
 import { ListExecutionTasksDto } from '../src/executions/dto/list-execution-tasks.dto.js';
-import { GraphService } from '../src/graph/graph.service.js';
-import { WorkflowGraphService } from '../src/graph/workflowGraph.service.js';
-import { SchedulerLoopService } from '../src/scheduler/scheduler-loop.service.js';
-import { OutboxPublisherService } from '../src/scheduler/outbox-publisher.service.js';
-import { SchedulerService } from '../src/scheduler/scheduler.service.js';
+import { GraphService } from '../src/graph/services/graph.service.js';
+import { WorkflowGraphService } from '../src/graph/services/workflowGraph.service.js';
+import { SchedulerLoopService } from '../src/scheduler/engine/scheduler-loop.service.js';
+import { OutboxPublisherService } from '../src/scheduler/outbox/outbox-publisher.service.js';
+import { SchedulerService } from '../src/scheduler/engine/scheduler.service.js';
 import { TaskExecutionService } from '../src/worker/execution/task-execution.service.js';
 
 // Benchmarks are intentionally noisy at the service layer; suppress Nest logs

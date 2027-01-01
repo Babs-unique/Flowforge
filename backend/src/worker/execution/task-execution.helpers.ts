@@ -1,5 +1,5 @@
 import { Prisma } from '../../generated/prisma/client.js';
-import { getObservabilityContext } from '../../observability/context.js';
+import { getObservabilityContext } from '../../observability/context/context.js';
 import {
   TaskResultSerializationError,
   toSafeErrorMessage,

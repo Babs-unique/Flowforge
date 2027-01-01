@@ -10,7 +10,7 @@ import { Reflector } from '@nestjs/core';
 import type { OrganizationRole } from '../../generated/prisma/client.js';
 import type { OrganizationRequest } from '../types/organization-request.js';
 import { ORGANIZATION_ROLES_KEY } from '../decorators/organization-membership.decorator.js';
-import { OrganizationsService } from '../organizations.service.js';
+import { OrganizationsService } from '../services/organizations.service.js';
 
 @Injectable()
 export class OrganizationMembershipGuard implements CanActivate {

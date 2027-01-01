@@ -1,827 +1,652 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# FlowForge Backend
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+NestJS API, standalone scheduler, and standalone worker for the FlowForge
+multi-tenant workflow execution platform. PostgreSQL (via Prisma) is the source
+of truth for workflow, execution, lease, approval, event, and outbox state.
+Redis/BullMQ is at-least-once transport only.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+## Architecture
 
-## Description
+```mermaid
+flowchart TB
+  subgraph Client
+    C[Browser / Postman / API client]
+  end
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+  subgraph APIProcess[API process - src/main.ts]
+    HTTP[Express + security headers + validation + envelope]
+    AUTH[Auth cookies / CSRF origin / throttling]
+    DOMAIN[Organizations, Workflows, Tasks, Executions, Approvals]
+    INSPECT[Execution inspection + events]
+    OBSAPI[Health + metrics]
+    OPENAPI[Swagger /docs + /docs-json]
+    OUTBOX[Domain changes write Outbox rows in-transaction]
+  end
 
-## Project setup
+  subgraph SchedulerProcess[Scheduler process - src/scheduler.main.ts]
+    LOOP[Scheduler loop + reconciliation]
+    PUB[Outbox publisher]
+    DEPS[Dependency evaluator]
+    OBSS[Health + metrics :3031]
+  end
+
+  subgraph WorkerProcess[Worker process - src/worker.main.ts]
+    BULL[BullMQ consumer]
+    CLAIM[Claim + lease/heartbeat + fencing]
+    HANDLERS[TaskHandlerRegistry]
+    OBSW[Health + metrics :3032]
+  end
+
+  DB[(PostgreSQL)]
+  REDIS[(Redis / BullMQ task-executions)]
+
+  C --> HTTP --> AUTH --> DOMAIN --> DB
+  DOMAIN --> OUTBOX --> DB
+  INSPECT --> DB
+  LOOP --> DB
+  PUB --> DB
+  PUB --> REDIS
+  REDIS --> BULL --> CLAIM --> DB
+  CLAIM --> HANDLERS
+  CLAIM --> OBSW
+  DEPS --> DB
+  HTTP --> OPENAPI
+  HTTP --> OBSAPI
+```
+
+Key module layout:
+
+| Path | Responsibility |
+| --- | --- |
+| `src/main.ts`, `src/bootstrap/configure-app.ts` | API bootstrap: envelope, safe exception filter, security headers, CORS, cookies, validation pipe, global throttling, optional Swagger. |
+| `src/auth/` | Argon2id users, session refresh-token rotation, HttpOnly cookies, access guard, trusted-origin guard, auth throttling. |
+| `src/organizations/` | Tenant organization/member management and membership/role guards. |
+| `src/workflows/`, `src/tasks/`, `src/graph/` | Workflow/version/task/dependency definitions, publishing, DAG cycle validation. |
+| `src/executions/`, `src/dependency/`, `src/approvals/` | Execution creation, pause/resume/cancel, dependency branching, approvals, tenant-scoped inspection. |
+| `src/scheduler/` | Standalone reconciliation, outbox publisher, durable events, retry/lease recovery. |
+| `src/worker/` | Standalone BullMQ consumer, atomic task claim, handler registry, lease renewal/heartbeats, result persistence, cooperative cancellation. |
+| `src/observability/` | Structured logging, correlation context, bounded metrics, health/readiness, optional tracing export. |
+| `src/openapi/` | Swagger configuration, decorators, and response schemas. |
+| `src/common/` | Security headers, safe exception normalization, sanitization helpers. |
+| `prisma/` | Schema, SQL migrations, manual fixtures, orphan-attempt recovery script. |
+
+## Prerequisites and setup
+
+- Node.js 26.x (verified with `v26.13.1`)
+- PostgreSQL 16
+- Redis
+- Optional: Docker + Docker Compose for local PostgreSQL/Redis
 
 ```bash
-$ npm install
+cd backend
+cp .env.example .env
+# Fill secrets and connection settings; never commit .env.
+npm ci
 ```
 
-## Database configuration
-
-Set `DATABASE_URL` to a PostgreSQL connection URL before starting the API. The
-application validates environment variables during bootstrap and exits with a
-configuration error before accepting requests if the URL or any provided port
-is invalid. `PORT` defaults to `3000`; `NODE_ENV` defaults to `development`.
-Observe credentials are optional, but must be configured together.
-
-The schema in `prisma/schema.prisma` separates immutable-version references,
-logical task executions, individual attempts, explicit worker ownership
-leases, and durable events/outbox rows. Its initial migration also adds
-database checks for self-dependencies and monotonic lease fencing. Lease
-reassignment must rotate `leaseToken` and increase `fencingToken` atomically;
-renewals keep both unchanged. Every ownership lease has a mandatory
-`expiresAt`; renewals extend it using PostgreSQL time, while takeover of an
-expired lease rotates `leaseToken`, increments `fencingToken`, and records the
-new worker on the same retained lease row. The expiration migration treats any
-legacy row with a missing expiration as already expired so recovery can
-reassign it safely.
-
-Generate the Prisma Client and apply the checked-in migration to a development
-database only after confirming `DATABASE_URL` points to the intended database:
+Start PostgreSQL and Redis with Compose (uses `DB_*` and `REDIS_*` from `.env`):
 
 ```bash
-$ npx prisma generate
-$ npx prisma migrate dev
+docker compose up -d db redis
 ```
 
-Do not use `prisma migrate reset` on a database with data. Published workflow
-versions must be treated as immutable by application code. The Graph Module
-performs dependency-cycle detection during publication. Task and dependency
-mutations and version publishing lock the scoped `WorkflowVersion` row before
-checking its status.
-Write each domain change and its `Outbox` row in one
-database transaction. Outbox delivery is at-least-once, so consumers should
-deduplicate by outbox ID; arbitrary external side effects are not exactly-once.
-Before rolling the backend back to a release without the task outbox publisher,
-keep a publisher-capable instance running until all `task.execution.dispatch`
-outbox rows are `PUBLISHED`. This confirms transport handoff only; it does not
-mean a task ran. A rollback must also account for every `QUEUED` task.
-
-The Phase 5.2 worker validates and logs a job, then BullMQ marks that job
-completed while the database task remains `QUEUED`. Do not run this
-validation-only worker against a shared queue containing work that must execute.
-Before rolling back to a release without the outbox publisher, or recovering
-jobs consumed by this validation-only worker, stop all workers and
-scheduler/publisher processes. Find affected dispatches with:
-
-```sql
-SELECT DISTINCT task."id" AS "taskExecutionId", outbox."id" AS "outboxId"
-FROM "TaskExecution" AS task
-JOIN "Outbox" AS outbox
-  ON outbox."aggregateType" = 'TaskExecution'
- AND outbox."aggregateId" = task."id"
-WHERE task."status" = 'QUEUED'
-  AND outbox."eventType" = 'task.execution.dispatch';
-```
-
-With all consumers stopped, remove each affected BullMQ job by both its
-`outboxId` (current publisher) and `taskExecutionId` (older publisher), ignoring
-IDs that do not exist. Then set those task execution rows from `QUEUED` to
-`READY` and update `updatedAt` to the current time. Start the scheduler again;
-it will claim the tasks and create fresh outbox records. Do not start an
-execution-capable worker until it has the atomic `QUEUED` to `RUNNING` claim.
-`npm run build` generates the Prisma Client automatically. Add models to the
-Prisma schema and generate a new migration before applying schema changes.
-
-## Scheduler process
-
-Run the scheduler independently from the API and worker with
-`npm run start:scheduler`, or use `npm run start:scheduler:dev` during
-development. It is a standalone NestJS application context that owns the
-outbox publisher and execution reconciliation cron jobs, using the shared
-PostgreSQL and Redis settings. The API only records executions and outbox rows;
-it does not register scheduler cron jobs or import the scheduler module, so
-each process can be started, scaled, and restarted separately. The scheduler
-does not require API secrets; configure `DATABASE_URL`, the `REDIS_*` settings,
-and optionally `SCHEDULER_POLL_INTERVAL_MS`, `SCHEDULER_BATCH_SIZE`, and
-`SCHEDULER_SHUTDOWN_GRACE_PERIOD_MS` (default `30000`, allowed range `1000` to
-`300000`). SIGTERM and SIGINT stop new cron cycles, wait for the active cycle to
-drain within the grace period, and then close database and Redis connections.
-
-Multiple scheduler processes can run against the same database and queue. Each
-`WorkflowExecution` row is the PostgreSQL coordination unit: initialization,
-reconciliation, and dispatch transactions lock it with `FOR UPDATE SKIP
-LOCKED`, so only one process works on an execution at a time while other
-processes skip it and continue with other work. The lock is owned by the
-database transaction and is released automatically on commit, rollback, or a
-process crash, so restarts do not leave stale scheduler ownership behind. The
-loop flags and cursors are local efficiency guards only. Outbox publication is
-similarly coordinated by an atomic `PENDING`/`FAILED`/stale-`PROCESSING`
-update guarded by the per-claim `lockedAt` timestamp and incremented `attempts`
-counter, so a publisher that lost its claim cannot acknowledge or record a
-failure over a newer publisher's claim.
-
-## Distributed coordination invariants
-
-The scheduler, API, and worker processes rely on PostgreSQL, not in-memory
-state or Redis, for coordination:
-
-1. PostgreSQL is the authoritative source of workflow execution, task
-   execution, attempt, outbox, worker ownership, and lease state.
-2. Redis/BullMQ is transport only. Losing, duplicating, or delaying a queue job
-   never changes authoritative task state by itself.
-3. Job delivery is at-least-once. A task or workflow may be dispatched more than
-   once.
-4. Duplicate queue deliveries are safe: conditional PostgreSQL claims ensure
-   only one worker owns a task execution at a time and stale deliveries become
-   no-ops.
-5. A task execution has at most one current lease owner, enforced by the unique
-   `ExecutionLease.taskExecutionId` row.
-6. Ownership generations use monotonically increasing fencing tokens. Takeover
-   atomically rotates `leaseToken`, increments `fencingToken`, and records the
-   new owner; renewals keep the same generation.
-7. Expired ownership cannot be renewed or used to persist results. Renewal,
-   heartbeat, completion, and failure all require the matching worker identity,
-   lease token, fencing generation, and an unexpired lease checked with
-   PostgreSQL time.
-8. Old ownership generations cannot mutate current task state, even if the
-   previous worker resumes after a newer owner takes over.
-9. Task attempts preserve execution history. Every claim creates a new
-   `TaskAttempt`; recovery marks the abandoned attempt `TIMED_OUT` and worker
-   failures mark the failed attempt `FAILED`. No attempt row is reused.
-10. Scheduler coordination works across independently running processes through
-    transaction-scoped workflow row locks, retained lease/attempt locks,
-    conditional updates, and the durable outbox.
-11. A retry is not dispatched until PostgreSQL time reaches `nextRetryAt`.
-    Retries reuse the task lifecycle `RUNNING -> RETRY_WAIT -> READY -> QUEUED
--> RUNNING`, and a scheduler promotes due retries and creates the dispatch
-    outbox row in the same transaction as the workflow row lock.
-12. PostgreSQL remains the authority for workflow aggregation and conditional
-    branching. `RETRY_WAIT`, `READY`, `QUEUED`, `RUNNING`, `WAITING_APPROVAL`,
-    and `BLOCKED` tasks keep a workflow `RUNNING`. Aggregation waits until every
-    task execution is terminal (`COMPLETED`, `FAILED`, `SKIPPED`, or
-    `CANCELLED`); any `FAILED` task makes the workflow `FAILED`, and only all
-    `COMPLETED`/`SKIPPED` tasks make it `COMPLETED`. Each dependent is
-    evaluated against every persisted predecessor outcome with AND semantics,
-    so failed prerequisites skip `SUCCESS` branches unless a `FAILURE` or
-    `ALWAYS` edge selects them.
-
-PostgreSQL fencing and lease checks protect authoritative database state; they
-cannot automatically prevent arbitrary external side effects. A handler that
-calls an external system still needs idempotency keys or downstream fencing
-support to avoid duplicate external operations when delivery or recovery
-replays work. This system does not claim exactly-once execution or exactly-once
-external side effects.
-
-## Worker process
-
-Run the BullMQ consumer independently from the API with `npm run start:worker`
-or use `npm run start:worker:dev` during development. The worker only requires
-the PostgreSQL and Redis connection settings. It atomically claims queued task
-executions, creates a running task attempt, runs the registered handler, and
-persists its result or error. Each process gets a unique worker ID by default;
-set `WORKER_ID` to override it, using a different value for each running
-process. Every claimed lease receives a fixed expiration duration from
-`WORKER_LEASE_DURATION_MS` (default `30000`, allowed range `3000` to
-`3600000`). While a handler runs, the worker renews the lease and updates the
-task attempt and worker heartbeats every `WORKER_HEARTBEAT_INTERVAL_MS`
-(default `10000`, allowed range `1000` to `3600000`, and it must be shorter
-than the lease duration). Renewals never overlap: the next tick is scheduled
-only after the previous transaction settles, and cleanup waits for an in-flight
-renewal before completion or failure is persisted. SIGTERM and SIGINT ask Nest
-to stop taking jobs and drain active handlers.
-`WORKER_SHUTDOWN_GRACE_PERIOD_MS` sets the shutdown deadline in milliseconds
-(default `30000`, allowed range `1000` to `300000`). If a handler exceeds the
-deadline, the process exits without persisting a false task result.
-
-The worker checks handler compatibility inside the claim transaction before
-creating an attempt. If no registered handler matches the job's `handlerKey`,
-the claim rolls back, the task remains `QUEUED`, and the BullMQ job is delayed
-for retry so it can resume after a worker with the handler starts. This is
-enforced per claim rather than at worker startup, so a published workflow that
-references an unregistered handler does not prevent the worker from consuming
-compatible work.
-
-The claim transaction locks the `TaskExecution` row and establishes explicit
-PostgreSQL worker ownership: only a `QUEUED` task with no active lease (or a
-retained expired lease from a prior generation) is claimable; then the
-conditional update, worker registration, retained `ExecutionLease` row with
-its expiration and fencing generation, and running `TaskAttempt` commit
-atomically. Duplicate deliveries lose the claim and cannot create a second
-lease or attempt. Expired running tasks are not taken over directly by queue
-deliveries; the scheduler retires them first according to the retry policy.
-Claiming a requeued retry increments `fencingToken` in PostgreSQL, rotates
-`leaseToken`, and starts the next attempt number while preserving attempt
-history. Heartbeats, lease renewals, completion, and failure all require the
-matching worker identity, lease token, fencing generation, and an unexpired
-lease. An expired or superseded worker cannot renew, complete, or fail the
-task even if it resumes after a newer worker takes ownership.
-
-When an active lease expires, the scheduler reconciliation transaction locks both
-the task execution and its lease row with `SKIP LOCKED` (so a concurrent
-renewal is never overwritten), marks the stale attempt `TIMED_OUT`, records
-structured timeout metadata, and either moves the task to `RETRY_WAIT` with a
-PostgreSQL-time `nextRetryAt` when attempts remain or fails the task
-terminally when attempts are exhausted. Delivery remains at-least-once and
-external handler side effects are not exactly-once.
-
-Automatic handler retries and automatic recovery of abandoned attempts are
-implemented through the retry policy described below. To terminate the exact
-abandoned attempt manually instead of letting the lease expire and retry,
-reconcile it without re-running its handler:
+Create the schema, generate the Prisma client, and build:
 
 ```bash
-npm run worker:reconcile-attempt -- <taskExecutionId> <attemptNumber> "reason"
+npx prisma validate
+npx prisma migrate deploy
+npm run build          # runs prisma generate + nest build
 ```
 
-This atomically marks the matching running task `FAILED` and its attempt
-`TIMED_OUT` with an `OrphanedTaskAttemptError`; the scheduler then fails the
-workflow execution on its next cycle. It refuses to act if the task or attempt
-no longer matches, so late terminal writes cannot overwrite a completed task.
+For development migrations use `npm run prisma:migrate` only after confirming
+`DATABASE_URL` points at the intended development database. Do not run
+`prisma migrate reset` against data you need. Generate a new migration after
+schema changes; do not edit submitted migration history after it has been
+applied to shared environments.
 
-## Reliability and recovery (Phase 7)
+### Running the three processes
 
-Retry policy is configured per task definition and snapshotted onto each task
-execution at dispatch: `maxAttempts` (1-100), `retryInitialDelaySeconds`,
-`retryMaxDelaySeconds`, `retryBackoffMultiplier` (1-10), and `retryJitterRatio`
-(0-1, default 0.2). The first retry waits for the initial delay; each later
-retry multiplies the previous delay by the backoff multiplier until
-`retryMaxDelaySeconds` is reached. Jitter reduces the capped delay by up to the
-configured ratio, so actual delays stay bounded and spread out. PostgreSQL
-database time decides when `nextRetryAt` is due; schedulers never dispatch a
-retry early.
+Run each process in its own terminal from `backend/`:
 
-Handlers can signal failure intent by throwing `TaskHandlerError` (retryable by
-default), `RetryableTaskError`, `NonRetryableTaskError`, or
-`TaskConfigurationError`. Unknown handler errors are treated as retryable;
-configuration and non-JSON result serialization errors are terminal. A failed
-attempt is preserved as `FAILED`; a retryable failure with attempts remaining
-moves the task to `RETRY_WAIT` with a structured, sanitized error object
-(name, message, category, retryability, optional code, attempt, maxAttempts,
-and `retryExhausted` when terminal). Exhausted retries become terminal `FAILED`
-and are never automatically dispatched again. Handler failures are persisted as
-task outcomes; PostgreSQL persistence, transaction, and heartbeat failures are
-surfaced to BullMQ instead of being recorded as handler failures.
+```bash
+# API
+npm run start
+# or watch mode
+npm run start:dev
 
-Workers receive a `TaskHandlerContext` as the second `handle` argument with
-`taskExecutionId`, `workflowExecutionId`, `taskKey`, `attemptId`,
-`attemptNumber`, and a stable logical `idempotencyKey`
-(`task-execution:<taskExecutionId>`). That key is stable across retries of the
-same logical task execution and is intended for downstream idempotency use.
-PostgreSQL fencing prevents stale workers from mutating database state, and
-outbox publisher retries keep a stable `jobId` (`Outbox.id`) so duplicate
-publication is deduplicated by BullMQ. These are not exactly-once guarantees:
-at-least-once queue delivery, crash recovery, and handler retries can replay
-work, so external side effects still require idempotency or fencing at the
-downstream system.
+# Scheduler (owns cron reconciliation and outbox publication)
+npm run start:scheduler
+npm run start:scheduler:dev
 
-Redis is transport only. If Redis is unavailable, dispatch outbox rows stay
-`PENDING`; failed or timed-out queue publication (bounded per attempt by
-`OUTBOX_PUBLISH_TIMEOUT_MS`, default 5000ms) is recorded as `FAILED` with
-sanitized, bounded `lastError` and a retry time, while committed task dispatch
-state remains recoverable from PostgreSQL. When connectivity returns, the
-publisher reclaims due `FAILED` or stale `PROCESSING` rows, republishes with
-the same `jobId`, and acknowledges only its own claim. PostgreSQL outage during worker or
-scheduler work rolls back the transaction; a completion is acknowledged to
-BullMQ only after PostgreSQL commits. If a heartbeat cannot persist, ownership
-is not extended, the worker treats the job as an infrastructure failure, and
-an expired lease can be recovered after connectivity returns. Stale workers
-still holding old lease tokens/fencing generations cannot complete or fail the
-new attempt.
+# Worker (consumes BullMQ task jobs)
+npm run start:worker
+npm run start:worker:dev
+```
 
-Workflow status stays `RUNNING` while tasks are `RETRY_WAIT`, `READY`,
-`QUEUED`, `RUNNING`, or `BLOCKED`. A permanent task failure (non-retryable
-error or exhausted retries) fails the workflow on the next reconciliation.
-Dependents of a failed prerequisite remain `BLOCKED` and are never dispatched;
-already completed independent tasks keep their results. Concurrent
-reconciliations are serialized by the workflow row lock and conditional
-workflow updates, so an older observation cannot overwrite a newer terminal
-state.
+After `npm run build`, production entrypoints are:
 
-Structured logs use bounded, safe identifiers and sanitized error text (control
-characters removed, credentials redacted, length capped) without raw
-configuration payloads or stack traces. Events include `task.retry.scheduled`,
-`task.retry.eligible`, `task.retry.dispatched`, `task.retry.exhausted`,
-`task.failure.non_retryable`, `task.attempt.timed_out`,
-`task.ownership.lost`, `outbox.publish.failed`, `outbox.publish.recovered`,
-`outbox.claim.lost`, `outbox.connectivity.failure`,
-`scheduler.database.failure`, and `worker.database.failure`.
+```bash
+node dist/main.js
+node dist/scheduler.main.js
+node dist/worker.main.js
+```
 
-Known limits: BullMQ delivery is at-least-once; PostgreSQL and Redis remain
-single points of availability during an outage (work resumes after recovery,
-but dispatch is paused while either is down); there is no cross-system
-distributed transaction for external side effects; retry policy changes only
-apply to future executions or new snapshots, not already-running tasks; and
-jitter is best-effort randomized rather than a strict per-task schedule.
+The worker and scheduler load the same `.env` file via the Nest scripts; in
+containers/environments inject environment variables directly. Configure only
+what each process needs: the scheduler and worker validate their own schemas
+and do not require API JWT secrets.
 
-## Advanced workflows (Phase 8)
+### Seed manual fixtures
 
-Phase 8 builds on the same PostgreSQL row locks, transactional outbox rows,
-BullMQ transport jobs, worker leases, fencing tokens, and retry snapshots used
-by Phases 3-7. It adds nullable/reversible schema additions and one migration
-(`20261229130000_phase8_advanced_workflows`) rather than changing or resetting
-earlier migrations. PostgreSQL remains the only coordination authority; no
-Redis lock or external workflow engine is used.
+```bash
+npm run seed:manual
+```
 
-### Pause, resume, and cancel
+The seed is idempotent/re-runnable and prints fixture IDs. It creates local
+accounts `owner-a@example.test`, `member-a@example.test`,
+`owner-b@example.test` (password `FlowForge123!`), organizations Acme/Globex,
+published/draft/archived workflows, worker handler fixtures, approval/branching
+fixtures, and writes:
 
-OWNER and ADMIN organization members can control executions through:
+- `test-data/manual-api-seed-output.json`
+- `test-data/manual-api.postman_environment.json`
 
-- `POST /organizations/:organizationId/workflows/:workflowId/executions/:executionId/pause`
-- `POST /organizations/:organizationId/workflows/:workflowId/executions/:executionId/resume`
-- `POST /organizations/:organizationId/workflows/:workflowId/executions/:executionId/cancel`
+## Environment variables
 
-All control routes validate UUIDs, scope the execution to the organization and
-workflow, require an authenticated member, and return `403` for non-privileged
-members, `404` for another tenant's execution, and `409` for invalid state
-transitions.
+Configuration is validated with Zod at startup; invalid values fail fast.
+`.env.example` is the sanitized template. `.env` is gitignored.
 
-Pause is allowed only while an execution is `RUNNING`. The pause transaction
-locks the workflow row, transitions atomically to `PAUSED`, and leaves existing
-task attempts and results intact. While paused, the scheduler does not release
-dependents, promote due retries, or dispatch `READY` work. The outbox publisher
-does not publish dispatch rows for paused workflows; it defers pending rows by
-moving `nextAttemptAt` into the future and recording
-`PAUSED_OUTBOX_DEFER_REASON`, and it marks non-dispatchable rows cancelled.
-BullMQ jobs consumed for a paused task are delayed with `moveToDelayed` and
-`DelayedError` without creating another outbox row or attempt. A handler that
-was already claimed before pause may still complete or fail; a failure may
-persist `RETRY_WAIT` and `nextRetryAt`, but that retry is never promoted while
-paused.
+### API (`environmentSchema` in `src/config/env/env.validation.ts`)
 
-Resume is allowed only from `PAUSED`. The resume transaction locks the workflow
-row, transitions back to `RUNNING`, clears the pause deferral on still-dispatchable
-outbox rows (`nextAttemptAt = null`, `lastError = null`), and re-evaluates
-dependency readiness. It does not create duplicate dispatch rows, attempts, or
-reset `nextRetryAt`; concurrent resume requests are serialized by the workflow
-row lock, and only one transition succeeds.
+| Variable | Required / default | Notes |
+| --- | --- | --- |
+| `NODE_ENV` | `development` | `development`, `production`, or `test`. Production enables Secure cookies and HTTPS-only CORS origins. |
+| `PORT` | `3000` | API HTTP port (1–65535). |
+| `DATABASE_URL` | required | PostgreSQL URL (`postgres:` or `postgresql:`). |
+| `JWT_ACCESS_SECRET` | required | At least 32 bytes. Must differ from `JWT_REFRESH_SECRET`. |
+| `JWT_REFRESH_SECRET` | required | At least 32 bytes. |
+| `JWT_ACCESS_TOKEN_EXPIRATION` | `15m` | `s`/`m`/`h`/`d`, between 60s and 1h. |
+| `JWT_REFRESH_TOKEN_EXPIRATION` | `30d` | Between 1h and 90d; must be longer than access lifetime. |
+| `COOKIE_DOMAIN` | unset | Optional bare hostname (no scheme/port/path). |
+| `COOKIE_SAME_SITE` | `lax` | `strict`, `lax`, or `none`; `none` requires production. |
+| `CORS_ORIGINS` | empty in dev | Comma-separated exact HTTP(S) origins, no wildcards/trailing paths. Production requires at least one HTTPS origin. |
+| `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD` | localhost/6379/unset | BullMQ transport connection (also used by health probes in scheduler/worker). |
+| `SWAGGER_ENABLED` | `true` | Boolean (`true/false`, `1/0`, `yes/no`, `on/off`). Disables `/docs` and `/docs-json`. |
+| `TRACING_ENABLED` | `true` | Enables lightweight context propagation/no-op-safe tracing. |
+| `METRICS_ENABLED` | `true` | When false, `/metrics` returns 404 `{ "status": "disabled" }`. |
+| `METRICS_TOKEN` | unset | Optional shared secret; when set, `/metrics` requires `Authorization: Bearer <token>` or `x-metrics-token` with timing-safe comparison. |
+| `HEALTH_CACHE_TTL_MS` | `5000` | Dependency check cache (250–60000 ms). |
+| `HEALTH_CHECK_TIMEOUT_MS` | `2000` | Dependency probe timeout (100–10000 ms). |
+| `HEALTH_HOST` | `127.0.0.1` for standalone probes | Host binding override for standalone health servers. |
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | optional | Used by `compose.yaml` for PostgreSQL initialization; `DATABASE_URL` is what the app uses. |
+| `OBSERVE_APP_KEY`, `OBSERVE_APP_SECRET` | unset | Optional NestJS Observe pair; must be set together. Only enabled in production when both exist. Never commit values. |
 
-Cancel accepts `RUNNING` or `PAUSED` (and repeated cancellation requests while
-`CANCELLING`/`CANCELLED` are idempotent). While active `RUNNING` work exists,
-cancellation transitions atomically to `CANCELLING`, marks all non-active tasks
-(`BLOCKED`, `READY`, `QUEUED`, `RETRY_WAIT`, `WAITING_APPROVAL`) `CANCELLED`
-with a `WORKFLOW_CANCELLED` error, and cancels their pending/failed/processing
-dispatch outbox rows so no new attempt can be dispatched. Completed results and
-attempt history are preserved. Active handler attempts may finish (or fail);
-their results are preserved, but failures during cancellation are recorded as a
-cancelled attempt rather than scheduling a retry. When no active `RUNNING` task
-remains, the scheduler transitions `CANCELLING` to `CANCELLED` with `completedAt`
-and re-sweeps any non-active tasks or dispatch outbox rows that raced with the
-initial cancellation transaction. Lease recovery during cancellation retires an
-expired attempt as `TIMED_OUT` without retry, and stale fencing tokens can never
-overwrite cancellation or a newer state.
+### Scheduler (`schedulerEnvironmentSchema`)
 
-Cancellation is cooperative. The worker passes a cooperative cancellation
-context to handlers and exposes a checkpoint; handlers that call it can stop
-early when cancellation is requested. Long-running or CPU-bound handlers that
-never check the cancellation signal are not forcibly interrupted: their attempt
-still holds its lease until completion, failure, or lease expiry, and the
-workflow remains `CANCELLING` until that active work resolves. External side
-effects still require idempotency or downstream fencing.
+Requires `DATABASE_URL` and optional `REDIS_*`. Optional settings:
 
-### Conditional dependencies and branching
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `SCHEDULER_POLL_INTERVAL_MS` | `5000` | Cron cycle interval, minimum 1000 ms. |
+| `SCHEDULER_BATCH_SIZE` | `100` | Per-cycle batch size, minimum 1. |
+| `SCHEDULER_SHUTDOWN_GRACE_PERIOD_MS` | `30000` | Graceful drain window, 1000–300000 ms. |
+| `OUTBOX_PUBLISH_TIMEOUT_MS` | `5000` | Bounded per-attempt BullMQ publish timeout, 100–60000 ms. |
+| `SCHEDULER_HEALTH_PORT` | `3031` | Standalone health/metrics HTTP port. |
+| `HEALTH_HTTP_ENABLED` | `true` | Disables standalone scheduler health/metrics server when false. |
+| Observability vars | | `METRICS_ENABLED`, `METRICS_TOKEN`, `TRACING_ENABLED`, `HEALTH_*`. |
 
-Task dependencies accept `SUCCESS`, `FAILURE`, and `ALWAYS` conditions (also
-accepted on task-dependency create/update DTOs). The central evaluator in
-`src/dependency/dependency-evaluator.ts` evaluates each edge against persisted
-predecessor task outcomes:
+### Worker (`workerEnvironmentSchema`)
 
-- `SUCCESS` is satisfied only by a `COMPLETED` predecessor.
-- `FAILURE` is satisfied only by a `FAILED` predecessor.
-- `ALWAYS` is satisfied by any terminal predecessor (`COMPLETED`, `FAILED`,
-  `SKIPPED`, or `CANCELLED`).
-- Unknown/unsupported conditions fail closed and never satisfy an edge, so a
-  task with one is skipped rather than executed.
+Requires `DATABASE_URL` and optional `REDIS_*`. Optional settings:
 
-Multiple dependencies are combined with AND semantics: every edge must be
-satisfied. A task is finalized only once every predecessor is terminal, which
-keeps branching deterministic when schedulers and workers update different
-predecessors concurrently. Unsatisfied tasks transition to the new `SKIPPED`
-status with a `DEPENDENCY_CONDITION_NOT_MET` error, `completedAt`, zero attempts,
-and no dispatch outbox row. Skipped paths cascade in the same locked scheduler
-transaction, so unselected branches can never deadlock or execute.
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `WORKER_ID` | generated per process | Unique identity recorded on attempts/leases; max 128 chars. Override only with unique values per process. |
+| `WORKER_LEASE_DURATION_MS` | `30000` | Lease lifetime, 3000–3600000 ms. |
+| `WORKER_HEARTBEAT_INTERVAL_MS` | `10000` | Renewal/heartbeat period, 1000–3600000 ms, strictly shorter than lease duration. |
+| `WORKER_SHUTDOWN_GRACE_PERIOD_MS` | `30000` | Graceful drain window, 1000–300000 ms. |
+| `WORKER_HEALTH_PORT` | `3032` | Standalone health/metrics HTTP port. |
+| `HEALTH_HTTP_ENABLED` | `true` | Disables standalone worker health/metrics server when false. |
+| Observability vars | | `METRICS_ENABLED`, `METRICS_TOKEN`, `TRACING_ENABLED`, `HEALTH_*`. |
 
-A branching definition can model alternative success/failure paths. For
-example, given a `root` task with edges:
+Generate independent JWT secrets, for example:
 
-- `root -> success-handler` with `condition: SUCCESS`
-- `root -> failure-handler` with `condition: FAILURE`
-- `root -> cleanup-handler` with `condition: ALWAYS`
+```bash
+openssl rand -base64 48
+```
 
-When `root` completes, `success-handler` and `cleanup-handler` run and
-`failure-handler` is `SKIPPED`. When `root` fails, `success-handler` is
-`SKIPPED`, while `failure-handler` and `cleanup-handler` run. A join task with
-`SUCCESS` edges from both `failure-handler` and `cleanup-handler` waits for both
-(AND) before executing. If a branch that was skipped feeds another `SUCCESS`
-branch, that downstream branch is also `SKIPPED`, as verified by the Phase 8
-integration tests and manual fixtures.
+## API conventions
 
-Workflow aggregation waits for all tasks to reach a terminal state before
-finalizing. If any task is `FAILED`, the workflow becomes `FAILED` even when
-failure/always branches completed successfully; otherwise all
-`COMPLETED`/`SKIPPED` tasks yield `COMPLETED`. In particular, rejecting an
-approval gate makes the gate task `FAILED`, so the workflow ends `FAILED` after
-its selected failure branches settle, while the gate's `SUCCESS` branch is
-`SKIPPED`.
+### Response envelope and errors
+
+All JSON API endpoints except operational `/health*` and `/metrics` routes use:
+
+```json
+{ "statusCode": 201, "success": true, "data": {} }
+```
+
+Errors are normalized by the global filter:
+
+```json
+{
+  "statusCode": 400,
+  "success": false,
+  "error": "Bad Request",
+  "message": ["email must be an email"],
+  "requestId": "optional-correlation-id"
+}
+```
+
+- `x-request-id`/`x-correlation-id` are accepted or generated and returned.
+- Unknown routes return a JSON 404 envelope instead of framework HTML.
+- Malformed JSON and oversized bodies (> Express default 100kb) return safe 400/413 envelopes.
+- 5xx `HttpException` messages are replaced with generic `Internal server error` or `Service temporarily unavailable` to avoid leaking internal detail. Stack traces are never returned.
+- DTO validation uses `transform`, `whitelist`, and `forbidNonWhitelisted`; unknown fields and bad UUIDs/query params return 400.
+
+### Security headers and caching
+
+Every API response removes `X-Powered-By` and sets `X-Content-Type-Options: nosniff`,
+`X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`,
+`X-DNS-Prefetch-Control: off`, `X-Permitted-Cross-Domain-Policies: none`, and a
+restrictive `Permissions-Policy`. Production adds HSTS. Non-docs responses set
+`Cache-Control: no-store` and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`.
+Swagger UI assets remain usable without that CSP.
+
+### Pagination, filtering, cursors
+
+- Standard lists take 1-based `page` (max 1,000,000) and bounded `limit`
+  (max 100 for workflows/tasks/approvals/executions tasks, 20 default).
+- Pagination responses: `{ data, page, limit, total, totalPages }`.
+- Workflow listing supports `search` (trimmed, max 255 chars).
+- Execution tasks support `status=<TaskExecutionStatus>`.
+- Approvals support `status=PENDING|APPROVED|REJECTED`.
+- Execution events support `order=asc|desc` and keyset `cursor=<event UUID>`.
+  With `cursor`, `page` is ignored; use `nextCursor`/`hasMore`. Malformed
+  cursors return 400; unknown cursors return 404. `total` stays the full count.
+- Unknown query parameters are rejected with 400.
+
+### API reference (all documented in Swagger)
+
+The generated OpenAPI document (`/docs-json`) is verified in E2E tests against
+the actual Express route table. Every operation includes summaries,
+descriptions, parameters/bodies, response schemas, and standard error responses.
+
+| Area | Routes |
+| --- | --- |
+| Root | `GET /` → `Welcome to flowforge API!` inside the envelope |
+| Auth | `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `POST /auth/logout-all`, `GET /auth/me` |
+| Organizations | `POST /organizations`, `GET /organizations`, `GET/PATCH /organizations/:organizationId`, `GET /organizations/:organizationId/members`, `PATCH /organizations/:organizationId/members/:memberId/role`, `DELETE /organizations/:organizationId/members/me`, `DELETE /organizations/:organizationId/members/:memberId` |
+| Workflows & versions | `POST/GET /organizations/:organizationId/workflows`, `GET/PATCH/DELETE /organizations/:organizationId/workflows/:workflowId`, `POST /organizations/:organizationId/workflows/:workflowId/versions`, `GET /organizations/:organizationId/workflows/:workflowId/versions/:versionId`, `POST /organizations/:organizationId/workflows/:workflowId/versions/:versionId/publish` |
+| Tasks | `POST/GET /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks`, `GET/PATCH/DELETE /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks/:taskId` |
+| Dependencies | `POST /organizations/:organizationId/workflows/:workflowId/versions/:versionId/dependencies`, `PATCH/DELETE /organizations/:organizationId/workflows/:workflowId/versions/:versionId/dependencies/:dependencyId` |
+| Executions | `POST /organizations/:organizationId/workflows/:workflowId/executions`, `GET /organizations/:organizationId/workflows/:workflowId/executions/:executionId`, `POST .../:executionId/pause`, `POST .../:executionId/resume`, `POST .../:executionId/cancel` |
+| Inspection | `GET .../:executionId/summary`, `GET .../:executionId/tasks`, `GET .../:executionId/tasks/:taskExecutionId/attempts`, `GET .../:executionId/branches`, `GET .../:executionId/events` |
+| Approvals | `GET .../:executionId/approvals`, `POST .../:executionId/approvals/:approvalId/approve`, `POST .../:executionId/approvals/:approvalId/reject` |
+| Health / metrics | `GET /health/live` (alias `/health/liveness`), `GET /health/ready` (alias `/health/readiness`), `GET /health/dependencies` (alias `/health/deps`), `GET /health`, `GET /metrics` |
+
+Swagger UI is served at `/docs`; raw OpenAPI JSON at `/docs-json`. Keep
+decorator schemas in `src/openapi/` and controller decorators aligned with DTOs
+and actual responses when adding endpoints; the Phase 10 E2E suite fails on
+route/document drift or missing docs.
+
+## Authentication, authorization, and security
+
+### Sessions and cookies
+
+- Passwords are hashed with Argon2id (`memoryCost` 19456, `timeCost` 2, `parallelism` 1). Login uses a dummy verification path for unknown accounts to reduce timing differences.
+- Register/login set:
+  - `flowforge_access` — JWT access token, `HttpOnly`, path `/`, expiry from `JWT_ACCESS_TOKEN_EXPIRATION`.
+  - `flowforge_refresh` — opaque refresh token, `HttpOnly`, path `/auth`, expiry from `JWT_REFRESH_TOKEN_EXPIRATION`.
+- Cookies are `SameSite` per `COOKIE_SAME_SITE` (default `lax`) and `Secure` in production.
+- Only SHA-256 hashes of refresh tokens are stored in `AuthSession`. Responses never include tokens, hashes, or cookie secrets.
+- Refresh rotates both tokens and the stored refresh hash. Reusing a rotated token revokes the session. Logout revokes the current refresh session when present and clears cookies; logout-all revokes every active session for the user.
+- Access guard validates the cookie JWT and checks the session has not been revoked.
+
+### CSRF, CORS, and throttling
+
+- Outside `development`, every `POST`/`PUT`/`PATCH`/`DELETE` requires an `Origin` header matching `CORS_ORIGINS`; missing or untrusted origins receive 403. This plus SameSite cookies is the CSRF defense. Development bypasses the origin guard but still uses exact-origin CORS.
+- CORS allows only exact configured origins, with credentials and a restricted header allowlist (`Content-Type`, `X-Request-Id`, `X-Correlation-Id`, `traceparent`).
+- Global rate limit is 100 requests/minute/IP via `@nestjs/throttler`; auth `register`, `login`, and `refresh` routes override to 30/minute. Default storage is in-memory/process-local; use shared storage when consistent limits across replicas are required. Configure proxy trust appropriately if running behind a reverse proxy.
+
+### Organization roles and tenant isolation
+
+Membership is re-read from PostgreSQL on every organization route; JWT claims
+never grant roles. Non-members receive 404 for resources in other organizations
+to prevent tenant enumeration. Foreign resource IDs nested under an organization
+the caller belongs to also return 404.
+
+| Capability | MEMBER | ADMIN | OWNER |
+| --- | --- | --- | --- |
+| Read org, members, workflows, versions, tasks, executions/approvals/inspection | yes | yes | yes |
+| Start workflow execution | yes | yes | yes |
+| Create/update/archive workflows, versions, publish, edit tasks/dependencies | no (403) | yes | yes |
+| Pause/resume/cancel execution; approve/reject approvals | no (403) | yes | yes |
+| Update org metadata and manage non-OWNER members | no (403) | yes | yes |
+| Assign OWNER / remove OWNER | no | no (403) | yes |
+| Leave organization | yes | yes | yes, unless final OWNER |
+
+The final OWNER cannot be demoted or removed. Member role changes use
+serializable transactions to protect that invariant.
+
+### Sensitive-data handling
+
+- Execution detail/inspection responses expose safe worker metadata, fencing
+  token (string), attempt history, and approval state, but never `leaseToken`,
+  handler configuration secrets, password hashes, refresh-token hashes, or raw
+  auth headers.
+- Event payloads are sanitized before persistence/read.
+- Health responses omit connection strings, credentials, and stack traces.
+- Structured logs bound lengths, redact sensitive keys/values, and never log raw
+  configuration payloads or stacks.
+
+## Workflow definitions and publishing
+
+- Creating a workflow also creates DRAFT version 1. Workflow metadata edits do
+  not alter version contents.
+- `POST .../versions` copies the highest-numbered existing version, cloning tasks
+  with new IDs and rewiring dependencies. Archived workflows cannot receive new
+  versions.
+- Task writes are allowed only on DRAFT versions. Task keys are lowercase
+  kebab-case (`^[a-z][a-z0-9-]*$`), handler keys match
+  `^[a-z][a-z0-9._-]*$`, configuration must be a JSON object, retry values are
+  validated (attempts 1–100, delays up to 604800s, multiplier 1–10, jitter 0–1).
+- Dependency edges accept `SUCCESS`, `FAILURE`, or `ALWAYS`. Task/Dependency
+  mutations and publishing lock the scoped `WorkflowVersion` row.
+- Publishing validates all tasks have key/name/handler/object configuration
+  and rejects dependency cycles with 422. Published versions are immutable;
+  publishing sets `publishedAt`.
+- Starting an execution selects the highest-numbered PUBLISHED version under a
+  workflow lock; clients cannot pick a version. DRAFT/ARCHIVED workflows or
+  missing published versions are rejected.
+
+## Developing task handlers
+
+Handlers implement `TaskHandler` in `src/worker/handlers/task-handler.interface.ts`:
+
+```ts
+export interface TaskHandler<TConfiguration = unknown, TResult = unknown> {
+  readonly handlerKey: string;
+  handle(
+    configuration: TConfiguration,
+    context?: TaskHandlerContext,
+  ): TResult | Promise<TResult>;
+}
+```
+
+`TaskHandlerContext` provides `taskExecutionId`, `workflowExecutionId`,
+`taskKey`, `attemptId`, `attemptNumber`, a stable `idempotencyKey`
+(`task-execution:<taskExecutionId>`), and cooperative cancellation helpers
+`isCancellationRequested()` / `throwIfCancellationRequested()`.
+
+Steps to add a handler:
+
+1. Create an `@Injectable()` class implementing `TaskHandler` with a unique
+   lowercase `handlerKey` (existing examples: `example.echo`, `example.fail`).
+2. Register it in `WorkerModule` providers and add it to the `TaskHandlerRegistry`
+   factory in `src/worker/worker.module.ts`. Duplicate keys fail at startup.
+3. Return JSON-serializable results (or `undefined`/null). Non-JSON results fail
+   terminally with a serialization error.
+4. Use `context.idempotencyKey` for downstream idempotency. PostgreSQL fencing
+   protects database state, not arbitrary external side effects.
+5. For retry intent throw:
+   - `RetryableTaskError` / `TaskHandlerError` (retryable by default) with a safe
+     message and optional code;
+   - `NonRetryableTaskError` for terminal failure;
+   - `TaskConfigurationError` for invalid configuration (terminal).
+   Unknown errors are treated as retryable; failures are persisted sanitized
+   with name/message/category/retryability/attempt/maxAttempts.
+6. Check cancellation between safe units of work for cooperative cancellation.
+
+A published workflow may reference an unregistered handler: the worker checks
+handler compatibility inside the claim transaction and leaves the task QUEUED,
+delaying the BullMQ job for retry. Always run workers with the handlers their
+queued workflows need.
+
+## Execution lifecycle, controls, and approvals
+
+### States
+
+- Workflow execution: `PENDING`, `RUNNING`, `PAUSED`, `CANCELLING`, `COMPLETED`,
+  `FAILED`, `CANCELLED`.
+- Task execution: `BLOCKED`, `READY`, `QUEUED`, `RUNNING`, `RETRY_WAIT`,
+  `WAITING_APPROVAL`, terminal `COMPLETED`, `FAILED`, `SKIPPED`, `CANCELLED`.
+- Attempt: `RUNNING`, `COMPLETED`, `FAILED`, `TIMED_OUT`, `CANCELLED`.
+
+Creation transactionally inserts the execution, BLOCKED task executions pinned
+to the version, initial events, and an outbox row. Scheduler reconciliation
+locks the workflow execution row (`FOR UPDATE SKIP LOCKED`), initializes PENDING
+runs to RUNNING, releases ready tasks/dependents, and creates dispatch outbox
+records.
+
+### Dependencies and branching
+
+`src/dependency/evaluators/dependency-evaluator.ts` evaluates each dependency edge:
+
+- `SUCCESS`: satisfied only by `COMPLETED` predecessor.
+- `FAILURE`: satisfied only by `FAILED` predecessor.
+- `ALWAYS`: satisfied by any terminal predecessor (`COMPLETED`, `FAILED`,
+  `SKIPPED`, `CANCELLED`).
+
+Multiple edges are AND-combined and a task is evaluated only after every
+predecessor is terminal. Unsatisfied tasks become `SKIPPED` with reason
+`DEPENDENCY_CONDITION_NOT_MET`, zero attempts, and no outbox row; skip paths
+cascade. A workflow becomes `FAILED` if any task fails; otherwise all
+`COMPLETED`/`SKIPPED` tasks yield `COMPLETED`.
+
+### Pause, resume, cancel
+
+OWNER/ADMIN control routes under `.../executions/:executionId/{pause,resume,cancel}`:
+
+- Pause only from `RUNNING`; locks workflow row, sets `PAUSED`, preserves
+  attempts/results, stops scheduler dispatch/dependent release/retry promotion.
+  Publisher defers pending dispatch rows and worker delays claimed-for-paused
+  jobs.
+- Resume only from `PAUSED`; sets `RUNNING`, clears pause deferral, re-evaluates
+  readiness without duplicating dispatches/attempts or resetting `nextRetryAt`.
+- Cancel from `RUNNING`/`PAUSED` is idempotent while `CANCELLING`/`CANCELLED`.
+  Non-active tasks and dispatch rows are cancelled; active attempts may finish
+  and are preserved. Workflow becomes `CANCELLED` once no active RUNNING task
+  remains. Handlers should check cooperative cancellation checkpoints; long
+  CPU-bound handlers are not forcibly interrupted.
 
 ### Approval gates
 
-A task definition with handler key `approval.gate` is an approval gate. When a
-gate is a ready root task (or becomes ready through dependency evaluation), the
-scheduler transitions the task execution to `WAITING_APPROVAL` and creates a
-persistent `ApprovalRequest` row tied to the execution and task execution
-(unique per task execution). The gate does not create a dispatch outbox row and
-never holds a worker lease or open database transaction while waiting; all
-scheduler/worker transactions commit and release their locks, so approval can
-wait indefinitely without consuming worker capacity.
+Handler key `approval.gate` transitions a ready task to `WAITING_APPROVAL` and
+creates one persistent `ApprovalRequest` per task execution, without a worker
+lease, outbox dispatch, or open transaction while waiting.
 
-OWNER and ADMIN members can decide requests with:
+- Any member can list approvals via `GET .../approvals?status=PENDING`.
+- OWNER/ADMIN can approve/reject with optional trimmed `comment` up to 2000
+  chars. Decisions work while execution is `RUNNING` or `PAUSED`.
+- Approve completes the gate task with approval metadata and selects `SUCCESS`
+  dependents; reject fails the gate with non-retryable `APPROVAL_REJECTED`,
+  selects `FAILURE`/`ALWAYS` branches, skips `SUCCESS` branches.
+- First decision is immutable: same decision repeats return 200 with original
+  comment/decider/timestamp; conflicting decision returns 409. Deciding on a
+  cancelled execution returns 409. Approvals have no automatic expiry.
 
-- `GET /organizations/:organizationId/workflows/:workflowId/executions/:executionId/approvals?status=PENDING&page=1&limit=20` (any member; filter by `PENDING`, `APPROVED`, or `REJECTED`)
-- `POST /organizations/:organizationId/workflows/:workflowId/executions/:executionId/approvals/:approvalId/approve`
-- `POST /organizations/:organizationId/workflows/:workflowId/executions/:executionId/approvals/:approvalId/reject`
+## Retries, leases, fencing, recovery, and idempotency
 
-Decision bodies may include an optional trimmed `comment` up to 2000
-characters. Decisions are transactional under the workflow row lock and are
-allowed while the execution is `RUNNING` or `PAUSED`. Approving moves the gate
-task to `COMPLETED` with a result storing the approval ID, decision, decider,
-timestamp, and comment; rejecting marks the gate task `FAILED` with error code
-`APPROVAL_REJECTED` (non-retryable, zero worker attempts), which selects
-`FAILURE` branches, skips `SUCCESS` branches, and eventually fails the workflow.
-The first decision is immutable: repeating the same decision returns `200` with
-the original decider/timestamp/comment (ignoring later comments), while a
-conflicting decision returns `409`. Decisions on a cancelled execution return
-`409`, and pending requests remain historical records when cancellation cancels
-the waiting task. Dependency readiness is re-evaluated when the execution is
-resumed or on the next scheduler reconciliation. No approval expiry is
-implemented in this phase; requests remain pending until decided or cancelled.
+### Retry policy
 
-### API documentation and schema notes
+Task definitions configure `maxAttempts` (1–100),
+`retryInitialDelaySeconds`, `retryMaxDelaySeconds`, `retryBackoffMultiplier`
+(1–10), and `retryJitterRatio` (0–1, default 0.2). Values are snapshotted onto
+`TaskExecution` at dispatch, so later draft edits do not affect running tasks.
+Delays grow exponentially up to the max and jitter reduces capped delay up to
+the ratio. PostgreSQL time (`statement_timestamp()`) decides when `nextRetryAt`
+is due. Failed retryable attempts with attempts remaining enter `RETRY_WAIT`;
+exhausted/non-retryable attempts become terminal `FAILED`.
 
-Swagger is enabled on the API process at `/docs` (generated from controller
-decorators). The Phase 8 migration adds `DependencyCondition.FAILURE`/`ALWAYS`,
-`TaskExecutionStatus.WAITING_APPROVAL`/`SKIPPED`,
-`OutboxStatus.CANCELLED`, the `ApprovalStatus` enum, and the
-`ApprovalRequest` model with foreign keys to the workflow execution and task
-execution. Existing Phase 3-7 execution snapshots, immutable published
-versions, outbox IDs, lease fencing, retry timing, and event history remain
-unchanged.
+### Leases and fencing
 
-Known Phase 8 limits: cancellation cannot interrupt a handler that ignores
-cooperative checkpoints; approvals have no automatic expiry/escalation; branch
-conditions are evaluated from task status only (no expression language or
-payload-based conditions); skipped tasks are terminal and cannot be manually
-re-run through an API; and there is no bulk approval or notification delivery
-beyond REST listing and events.
+Each task execution has at most one retained `ExecutionLease` row
+(`taskExecutionId` unique). Every claim/takeover:
 
-## Observability and performance (Phase 9)
+1. Locks workflow execution then task execution rows in PostgreSQL.
+2. Verifies the task is `QUEUED`, workflow is `RUNNING`, and no active lease
+   exists (or prior lease expired for recovery).
+3. Atomically creates the next `TaskAttempt`, sets `RUNNING`, rotates
+   `leaseToken`, increments monotonic `fencingToken`, and sets mandatory
+   `expiresAt`.
 
-Phase 9 adds local, dependency-light observability to the existing API,
-scheduler, and worker processes. It does not change the Phase 3-8 execution
-authority: PostgreSQL remains the source of truth, BullMQ remains transport,
-and telemetry failures are caught so they cannot fail business operations.
-The migration `20261230120000_phase9_observability` only adds nullable
-`WorkflowExecution.correlationId` and `traceId` columns plus composite
-`WorkflowEvent` indexes on `(workflowExecutionId, occurredAt, id)` and
-`(workflowExecutionId, eventType, occurredAt, id)`.
+Renewal/heartbeat/completion/failure require matching worker ID, lease token,
+fencing token, and an unexpired lease using PostgreSQL time. Renewals extend
+expiry without changing token/generation. A stale or expired worker cannot
+renew, complete, or fail after takeover. The worker renews every
+`WORKER_HEARTBEAT_INTERVAL_MS` (non-overlapping) and lets lease expiry trigger
+scheduler recovery:
 
-### Structured logging and correlation
+- Scheduler locks task + lease with `SKIP LOCKED`, marks stale attempt
+  `TIMED_OUT` with sanitized metadata, then either schedules `RETRY_WAIT` if
+  attempts remain or fails the task terminally.
+- No attempt row is reused; every claim increments attempt number and preserves
+  history.
+- Manual exact-attempt recovery:
+  `npm run worker:reconcile-attempt -- <taskExecutionId> <attemptNumber> "reason"`
+  marks that matching running task `FAILED` and attempt `TIMED_OUT` (refuses on
+  mismatch) without re-running the handler.
 
-All three processes emit JSON-compatible structured logs with `timestamp`,
-`severity`, `service`, `environment`, request/`correlationId`, trace/`spanId`,
-and optional workflow/task/attempt/worker IDs and `errorCategory`/`errorCode`.
-Strings are bounded and sensitive keys/values are redacted; legacy Nest log
-messages are normalized into the same shape. Successful probe requests for
-`/health*` and `/metrics` do not emit access-log noise, though they are still
-counted in metrics.
+### Outbox and atomicity
 
-The API accepts or generates `x-request-id`, `x-correlation-id`, and W3C
-`traceparent` headers. Creation persists the execution's `correlationId` and
-`traceId`; scheduler initialization/dispatch, transactional outbox rows,
-BullMQ jobs (`{ taskExecutionId, workflowExecutionId, correlationId, traceId }`),
-worker claims/attempts, retries, and lease recovery carry the same logical
-context. Lifecycle `WorkflowEvent` rows store correlation/trace metadata in
-their payload transactionally. W3C `traceparent` values can be propagated and
-lightweight spans can be exported through a pluggable `SpanExporter`; the
-default is a no-op exporter, so no paid tracing service is required. The
-tracing context is optional and degrades to no-ops on failure.
+Domain mutations write `Outbox` rows in the same database transaction. The
+standalone scheduler publisher claims due `PENDING`/`FAILED`/stale
+`PROCESSING` rows atomically with `lockedAt`, bounded `OUTBOX_PUBLISH_TIMEOUT_MS`,
+and attempts counter, publishes with stable BullMQ `jobId = Outbox.id`, and
+acknowledges only its own claim. Delivery is at-least-once; duplicate jobs are
+safe because workers conditionally claim tasks. Redis outage leaves committed
+outbox rows recoverable; connectivity restoration republishes due rows.
 
-### Execution history and inspection APIs
+### Idempotency and limits
 
-`WorkflowEvent` remains the durable execution history and is written in the
-same transactions as state transitions. Events are ordered deterministically
-and exposed with limit/page/cursor pagination; keyset cursors use the event ID
-and reject malformed or unknown cursors. Payloads are sanitized before
-persistence/read so secrets, tokens, headers, and oversized fields are not
-exposed.
-
-Tenant-isolated inspection endpoints live under the existing execution route
-and use fixed batched queries rather than per-task/per-event N+1 reads:
-
-- `GET /organizations/:organizationId/workflows/:workflowId/executions/:executionId/summary`
-- `GET .../executions/:executionId/tasks?page=1&limit=50&status=RUNNING`
-- `GET .../executions/:executionId/tasks/:taskExecutionId/attempts`
-- `GET .../executions/:executionId/branches`
-- `GET .../executions/:executionId/events?page=1&limit=50&order=asc&cursor=<eventId>`
-
-Summaries aggregate task/attempt/approval/retry/skip state and correlation
-metadata. Task reads expose safe worker and lease status (worker ID/status,
-heartbeat, expiry, fencing token as a string) but never lease tokens or raw
-payloads. Branch reads show skip reasons and dependency condition outcomes.
-Every operation first enforces organization membership and workflow/execution
-scoping, returning `404` for another tenant's records.
-
-### Metrics
-
-`GET /metrics` on the API and on the standalone scheduler/worker health ports
-renders Prometheus text format. Metrics cover HTTP requests, dependency checks,
-workflow/task transitions, scheduler cycles/operations, outbox publication and
-row age, worker jobs/failures, terminal executions, and process up/memory
-state. Labels come from a fixed allowlist (method, route, status class,
-outcome, operation, dependency, process, transition, retry, reason, result),
-and each metric has a bounded series cap with dropped observations counted;
-IDs, payloads, and per-user/task labels are never used. Set `METRICS_TOKEN` to
-require `Authorization: Bearer <token>` or `x-metrics-token`, or set
-`METRICS_ENABLED=false` to return `404`. Scrape each process separately; this
-is not a cross-replica aggregation layer.
-
-### Health, readiness, and shutdown
-
-The API serves `/health/live` (alias `/health/liveness`), `/health/ready`
-(alias `/health/readiness`), `/health/dependencies` (alias `/health/deps`),
-and `/health`. The scheduler and worker serve the same health/metrics routes on
-standalone ports (`SCHEDULER_HEALTH_PORT`, default `3031`; `WORKER_HEALTH_PORT`,
-default `3032`; disabled with `HEALTH_HTTP_ENABLED=false`; host overridden with
-`HEALTH_HOST`). Liveness is independent of external dependencies and remains
-`200` during graceful shutdown, while readiness returns `503` when shutting
-down or when a dependency check fails. Dependency checks cache results for
-`HEALTH_CACHE_TTL_MS`, use a timeout of `HEALTH_CHECK_TIMEOUT_MS`, and are
-bounded: the API checks PostgreSQL; the scheduler and worker check PostgreSQL
-and Redis. Failures return structured degraded reports without exposing stack
-traces or credentials. Shutdown hooks mark readiness draining before process
-exit.
-
-### Performance checks
-
-`npm run benchmark:phase9` runs the repeatable benchmark harness in
-`benchmarks/phase9-benchmarks.ts` against a temporary PostgreSQL database
-created and migrated for the run and unique BullMQ queues obliterated
-afterwards. It measures polling, graph builds, execution creation, scheduler
-dispatch/reconciliation, lock contention, outbox publication, BullMQ bulk add,
-inspection query counts, and query plans, and writes
-`test-data/phase9-benchmarks.json`. Results are local single-process samples,
-not production SLOs; unit tests avoid wall-clock thresholds. Phase 9
-optimizations include batched blocked-dependency evaluation, batched
-scheduler READY dispatch/outbox/events, batched outbox row loading and
-transactional publication acknowledgements, and fixed-query inspection reads.
-
-Known Phase 9 limits: metrics and traces are process-local unless scraped or
-exported; the default trace exporter is a no-op; there is no log shipping or
-retention policy; event cursor continuation uses a composite `OR` predicate
-whose query plan may filter rows until a dedicated seek expression is added;
-and observability intentionally avoids payload capture, so debugging relies on
-IDs, sanitized errors, events, and metrics rather than raw task data.
-
-## Manual API checks
-
-The checked-in Postman collection is generated from
-`postman/build-manual-collection.mjs`. Run `npm run postman:build` after editing
-the generator. Start PostgreSQL, Redis, and the API, scheduler, and worker
-processes in separate terminals (`npm run start`, `npm run start:scheduler`,
-and `npm run start:worker`, or their `:dev` variants), then run
-`npm run seed:manual` followed by `npm run postman:test` to run the collection
-with Newman. The collection includes a Phase 8 folder covering execution
-pause/resume/cancel, approval gates, approval decisions, and conditional
-branching, plus a Phase 9 folder covering liveness/readiness/dependency health,
-metrics on all three processes, execution summary/tasks/attempts/branches/events
-inspection, cursor pagination, sanitization, validation, and tenant isolation.
-It runs while the API, scheduler, and worker are all live because the collection
-polls scheduler and worker execution outcomes and checks their standalone health
-ports. The environment defaults to API port `3030`, scheduler health port
-`3031` (`schedulerHealthUrl`), and worker health port `3032` (`workerHealthUrl`);
-after seeding, update `baseUrl`, `noCookieBaseUrl`, `schedulerHealthUrl`, and
-`workerHealthUrl` in `test-data/manual-api.postman_environment.json` if those
-ports differ. Keep `localhost` and `127.0.0.1` as distinct hosts so
-cookie-dependent and cookie-isolated checks remain separate. Each run creates
-fresh temporary users, organizations, workflows, and executions, and does not
-delete them.
-
-## Authentication configuration
-
-The browser auth routes require distinct `JWT_ACCESS_SECRET` and
-`JWT_REFRESH_SECRET` values of at least 32 bytes. Generate independent values
-with `openssl rand -base64 48`; never commit them. Set
-`JWT_ACCESS_TOKEN_EXPIRATION=15m` and `JWT_REFRESH_TOKEN_EXPIRATION=7d` to configure
-token lifetimes. Durations use seconds, minutes, hours, or days (`s`, `m`, `h`,
-`d`); defaults are `15m` and `30d`. `COOKIE_DOMAIN` is optional, and
-`COOKIE_SAME_SITE` defaults to `lax`.
-
-Set `CORS_ORIGINS` to a comma-separated list of exact frontend origins (for
-example, `http://localhost:5173`). Wildcards are rejected. Production requires
-HTTPS origins and uses Secure cookies. State-changing requests must include an
-allowed `Origin`; this origin check plus SameSite cookies is the CSRF defense.
-Credentials are never returned in JSON. Refresh-token reuse revokes the
-associated session.
-
-The API also applies a process-local rate limit of 100 requests per client IP
-per minute through Nest's throttler guard. When running behind a reverse proxy,
-configure Express to trust only that proxy so client IP tracking is accurate.
-The default in-memory storage is per application instance; use shared storage
-if limits must be consistent across multiple replicas.
-
-## Organizations
-
-Organization operations require an authenticated access cookie. Membership is
-resolved from PostgreSQL for every organization-scoped request; JWT claims do
-not grant organization roles.
-
-- `POST /organizations`
-- `GET /organizations`
-- `GET /organizations/:organizationId`
-- `PATCH /organizations/:organizationId`
-- `GET /organizations/:organizationId/members`
-- `PATCH /organizations/:organizationId/members/:memberId/role`
-- `DELETE /organizations/:organizationId/members/:memberId`
-- `DELETE /organizations/:organizationId/members/me`
-
-Organization updates and member management require OWNER or ADMIN access.
-Only an OWNER can assign the OWNER role or perform ownership transfer. The
-system prevents removing or demoting the final OWNER.
-
-## Workflow definitions
-
-Workflow definition routes are scoped to an organization and require an
-authenticated user who is a member of that organization. Any member can list
-and view workflows; OWNER and ADMIN can create, update, and archive them.
-Creating a workflow also creates its first DRAFT version. Workflow metadata
-updates do not modify version contents.
-
-- `POST /organizations/:organizationId/workflows`
-- `GET /organizations/:organizationId/workflows?page=1&limit=20&search=report`
-- `GET /organizations/:organizationId/workflows/:workflowId`
-- `PATCH /organizations/:organizationId/workflows/:workflowId`
-- `DELETE /organizations/:organizationId/workflows/:workflowId` (archives)
-
-Archived workflows are omitted from listings and cannot be updated through
-these routes. Archived workflows cannot start new executions.
-
-OWNER and ADMIN can create a new DRAFT version with
-`POST /organizations/:organizationId/workflows/:workflowId/versions`. The
-highest-numbered existing version is copied, including task definitions and
-dependencies; copied tasks receive new IDs and dependencies are rewired. Version
-status does not affect the source selection, so archived versions remain in
-history and can be used as the source for a new draft. A workflow with no
-versions starts at version 1. Version creation is serialized per workflow;
-archived workflows cannot receive new versions.
-
-OWNER and ADMIN can publish a DRAFT version with
-`POST /organizations/:organizationId/workflows/:workflowId/versions/:versionId/publish`.
-Publishing checks the exact organization/workflow/version scope, requires each
-task to have a nonblank key, name, and handler key plus object configuration,
-and rejects dependency cycles. PUBLISHED and ARCHIVED versions cannot be
-published. The version row is locked throughout validation and the status
-change; successful publishing sets `publishedAt` and does not modify tasks.
-
-Any organization member can start a workflow execution with
-`POST /organizations/:organizationId/workflows/:workflowId/executions`. The
-server chooses the highest-numbered PUBLISHED version; clients cannot select a
-version ID. The workflow row is locked while the version is selected and the
-execution is created, serializing this operation with publishing, draft
-creation, and workflow archiving. The workflow execution and its initial
-BLOCKED task executions are created transactionally and pinned to the same
-version. An Outbox event is recorded in that transaction for future processing.
-
-## Task definitions
-
-Task definitions are scoped to a workflow version and its organization.
-Members can list and read tasks; OWNER and ADMIN can create, update, and delete
-them, and writes are allowed only while the version is DRAFT. Task keys are
-lowercase kebab-case; handler keys are lowercase identifiers. Configuration
-must be a JSON object. Deletion returns a conflict while a task is referenced
-by dependencies or task executions.
-
-- `POST /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks`
-- `GET /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks?page=1&limit=20`
-- `GET /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks/:taskId`
-- `PATCH /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks/:taskId`
-- `DELETE /organizations/:organizationId/workflows/:workflowId/versions/:versionId/tasks/:taskId`
-
-`handlerKey` identifies the handler the worker resolves at claim time; jobs
-whose key is unregistered remain queued and are retried without creating a
-failed attempt. Task definitions also store the retry policy (`maxAttempts`,
-`retryInitialDelaySeconds`, `retryMaxDelaySeconds`, `retryBackoffMultiplier`,
-and `retryJitterRatio`); published versions snapshot those values onto each
-`TaskExecution` so later draft edits cannot change a running execution's
-policy. Dependency graph validation runs when a version is published.
-
-OWNER and ADMIN can also create, update, and delete task dependencies in a
-DRAFT version. Both referenced tasks must belong to that version; duplicate
-edges return a conflict. Dependency mutations do not perform DAG validation.
-
-- `POST /organizations/:organizationId/workflows/:workflowId/versions/:versionId/dependencies`
-- `PATCH /organizations/:organizationId/workflows/:workflowId/versions/:versionId/dependencies/:dependencyId`
-- `DELETE /organizations/:organizationId/workflows/:workflowId/versions/:versionId/dependencies/:dependencyId`
-
-## Compile and run the project
-
-```bash
-# development
-$ npm run start
-
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
-```
-
-## Run tests
-
-```bash
-# unit tests
-$ npm run test
-
-# e2e tests
-$ npm run test:e2e
-
-# test coverage
-$ npm run test:cov
-```
-
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
-
-```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
-```
-
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+- Handlers receive stable `idempotencyKey` per logical task execution; use it
+  or derive downstream keys for external calls.
+- PostgreSQL fencing prevents stale workers from mutating task/workflow state,
+  but cannot prevent duplicate external side effects from at-least-once delivery
+  or retries. External systems need their own idempotency/fencing.
+- Rollback note: before rolling back to a release without the task outbox
+  publisher, keep a publisher-capable instance running until all
+  `task.execution.dispatch` outbox rows are `PUBLISHED`; also account for every
+  `QUEUED` task. Outbox publication confirms transport handoff, not execution.
 
 ## Observability
 
-Phase 9's built-in, local observability (structured JSON logs, correlation and
-lightweight no-op-optional tracing, transactional execution history, bounded
-`/metrics`, and independent liveness/readiness/dependency health endpoints) is
-documented above and requires no external service. The project also remains
-compatible with the optional third-party NestJS Observe integration described
-below.
+### Structured logs and correlation
 
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
+All processes emit JSON-compatible structured logs with timestamp, severity,
+service (`api`/`scheduler`/`worker`), environment, correlation/request IDs,
+trace/span IDs, and safe identifiers. The API accepts/generates `x-request-id`,
+`x-correlation-id`, and W3C `traceparent`. Creation persists correlation/trace
+IDs; scheduler/outbox/BullMQ job payloads/worker events propagate them.
+Successful `/health*` and `/metrics` probes do not emit access-log noise but are
+counted in metrics. Optional tracing exports spans through a pluggable exporter;
+default is no-op.
 
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
+### Health and metrics
 
-The `@nestjs/observe` package remains an optional integration. To connect it, run this and approve the code it prints at [observe.nestjs.com/link](https://observe.nestjs.com/link) - signing up for free if you have no account:
+- API: `GET /health/live` (`/health/liveness`), `/health/ready`
+  (`/health/readiness`), `/health/dependencies` (`/health/deps`), `/health`.
+- Scheduler/worker: same routes on `SCHEDULER_HEALTH_PORT` (3031) and
+  `WORKER_HEALTH_PORT` (3032), bound to `HEALTH_HOST` (default `127.0.0.1`);
+  disable with `HEALTH_HTTP_ENABLED=false`.
+- Liveness is dependency-independent and stays 200 during graceful shutdown.
+  Readiness returns 503 while draining or when required dependencies fail (API:
+  PostgreSQL; scheduler/worker: PostgreSQL + Redis). Dependency checks are
+  cached `HEALTH_CACHE_TTL_MS` and bounded by `HEALTH_CHECK_TIMEOUT_MS`.
+- `GET /metrics` on all processes renders bounded Prometheus text format with
+  fixed label allowlists and series caps; no IDs/payloads/user/task labels.
+  `Cache-Control: no-store`. Set `METRICS_TOKEN` to require Bearer or
+  `x-metrics-token`; set `METRICS_ENABLED=false` to return 404.
+- Operational health/metrics endpoints intentionally bypass the JSON envelope.
+
+## Testing and Postman
+
+From `backend/`:
 
 ```bash
-$ npx @nestjs/observe link
+npm run prisma:generate
+npm test                 # unit tests (Vitest)
+npm run test:e2e         # E2E tests (Vitest E2E config; requires PostgreSQL + Redis)
+npm run lint             # oxlint type-aware
+npm run build
+npx prisma validate
+npx prisma migrate status
+npm run benchmark:phase9 # optional local benchmark harness
 ```
 
-It writes the app key and secret into `.env` and makes every `nest start` script (`start`, `start:dev`, `start:debug`) load it. In production, set `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment instead.
+E2E suites use real PostgreSQL/Redis from `.env`, create isolated temporary
+users/organizations/executions, and clean up or use unique names. Run E2E
+serially if your environment needs it (`--no-file-parallelism`). The Phase 10
+suite `test/e2e/phase10-security-docs.e2e-spec.ts` covers security headers, safe
+errors, cookie flags/CSRF/rotation/throttling, role/tenant/validation
+enforcement, execution inspection/controls/approvals without lease-token leaks,
+health/metrics safety, Swagger toggle, and OpenAPI route/schema parity.
 
-Or do it by hand: create an application and an API key at [observe.nestjs.com](https://observe.nestjs.com), and set the pair as `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment the app runs in.
+### Manual Postman collection
 
-The free plan needs no payment details and covers 300,000 events a month. You can also browse the [live demo](https://www.observe-demo.nestjs.com/dashboard) first - the whole dashboard over a busy service's data, with nothing to install.
+The canonical generator is `postman/build-manual-collection.mjs`; run
+`npm run postman:build` after editing it. It writes
+`postman/FlowForge Manual API.postman_collection.json` and creates a fresh run
+with the seeded environment in `test-data/manual-api.postman_environment.json`.
 
-## Resources
+Start API, scheduler, worker, PostgreSQL, and Redis, then:
 
-Check out a few resources that may come in handy when working with NestJS:
+```bash
+npm run seed:manual
+npm run postman:build   # optional rebuild
+npm run postman:test    # Newman --bail
+```
 
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observe](https://observe.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
+The environment defaults to API `http://localhost:3030` (override `PORT=3030`
+or edit environment), scheduler health `http://127.0.0.1:3031`, worker health
+`http://127.0.0.1:3032`, and `noCookieBaseUrl` `http://127.0.0.1:3030`
+(different host so negative auth requests do not inherit the Postman cookie
+jar). Update URLs after seeding if ports/hosts differ. The sequential collection
+creates temporary resources each run and does not delete them; it also mutates
+then restores seeded Acme/Globex memberships, so rerun `npm run seed:manual`
+before repeating. Coverage includes auth/refresh rotation/logout, organization
+roles/cross-tenant checks, workflows/tasks/dependencies/publishing/execution,
+worker pipeline success/failure/dependencies, Phase 8 controls/approvals/
+branching, Phase 9 health/metrics/inspection, and Phase 10 Swagger, headers,
+safe error envelopes, and validation.
 
-## Support
+## Security notes and known limits
 
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
+- `.env` must stay untracked; `.env.example` contains placeholders only. Rotate
+  any secret that has ever been committed or shared.
+- Without `METRICS_TOKEN`, `/metrics` is readable by anyone who can reach the
+  port. Set `METRICS_TOKEN` and restrict network exposure in production.
+- Rate limiting uses in-memory per-process storage by default; multi-replica
+  deployments need shared storage and correct reverse-proxy trust settings.
+- CORS/CSRF checks rely on exact `CORS_ORIGINS`; production rejects non-HTTPS
+  origins and `COOKIE_SAME_SITE=none` outside production.
+- Runtime dependency audit (`npm audit --omit=dev`) may report advisories in the
+  Prisma/config SQL tooling chain and `cross-spawn`; automatic fixes may require
+  a breaking Prisma major upgrade. Review advisories before upgrading and do not
+  apply blind `npm audit fix --force`.
+- Cancellation is cooperative; approvals do not expire automatically; external
+  handler side effects are not exactly-once; PostgreSQL/Redis are availability
+  single points (work resumes after recovery); BullMQ delivery is at-least-once;
+  metrics/traces are process-local unless scraped/exported.
+- Swagger UI and `/docs-json` are enabled by default for developer experience;
+  set `SWAGGER_ENABLED=false` in environments where schema/docs exposure is not
+  desired.
 
-## Stay in touch
+## Troubleshooting
 
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
+| Symptom | Checks |
+| --- | --- |
+| Startup fails with env validation error | Compare `.env` with `.env.example`; check `DATABASE_URL` scheme, JWT secrets ≥32 bytes and distinct, refresh lifetime > access lifetime, production `CORS_ORIGINS` HTTPS and non-empty, and worker heartbeat < lease duration. |
+| `Can't reach database server` / Prisma errors | Ensure PostgreSQL is running (`docker compose ps`), `DATABASE_URL` matches host/port/credentials, and migrations are applied (`npx prisma migrate deploy`). `npm run build`/`npm test` regenerate the Prisma client. |
+| Executions stay `PENDING` or tasks `READY`/`QUEUED` | Start the scheduler (`npm run start:scheduler`) and worker (`npm run start:worker`); verify Redis connectivity (`REDIS_*`). Check `/health/ready` on ports 3031/3032. |
+| Tasks stay `QUEUED` with no attempts | Confirm a worker process is running and its registry contains the task's `handlerKey`; unregistered handlers delay jobs instead of failing. |
+| `401` after refresh/login | Cookies are HttpOnly; ensure the client sends cookies (`credentials: 'include'`). Check `COOKIE_SAME_SITE`/`COOKIE_DOMAIN`/Secure settings and that JWT secrets did not change. A reused old refresh token revokes the session. |
+| `403` on mutations from browser/Postman | In non-development `NODE_ENV`, send an `Origin` header matching an entry in `CORS_ORIGINS` exactly (scheme/host/port). |
+| `429 Too Many Requests` | Global limit 100/min/IP; auth routes 30/min/IP. Wait for the window or restart local API; use shared throttler storage/cluster-aware limits for replicas. |
+| Postman fails on health/metrics flows | Ensure API, scheduler, and worker are all running and seeded; update `baseUrl`, `noCookieBaseUrl`, `schedulerHealthUrl`, `workerHealthUrl` in the environment after `seed:manual` if ports differ. |
+| Docker build/runtime issues | See `README.Docker.md`; `.dockerignore` excludes `.env`, node_modules, and dist. Pass secrets/env at runtime rather than baking `.env` into images. |
+| Ports 3031/3032 already in use | Set `SCHEDULER_HEALTH_PORT`/`WORKER_HEALTH_PORT` (and Postman env URLs), or stop stale local scheduler/worker processes. |
+| Swagger `/docs` returns 404 | Ensure `SWAGGER_ENABLED` is not `false`; Swagger is registered before app init in tests and before `listen` in the API. |
 
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+Further manual fixture details are in [`test-data/README.md`](../test-data/README.md).
+Docker instructions are in [`README.Docker.md`](./README.Docker.md).

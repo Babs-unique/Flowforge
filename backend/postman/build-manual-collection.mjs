@@ -200,7 +200,7 @@ const collection = {
   info: {
     name: 'FlowForge - Full Manual API Run',
     description:
-      'Sequential Postman Collection Runner checks for the implemented FlowForge API, including scheduler and worker execution through the separate API, scheduler, and worker processes. Seed fixtures first with npm run seed:manual and keep the API, scheduler, worker, PostgreSQL, and Redis running. Creates fresh temporary API resources each run; it does not clean them up.',
+      'Sequential Postman Collection Runner checks for the implemented FlowForge API, including scheduler and worker execution through the separate API, scheduler, and worker processes, Phase 8 controls/approvals, Phase 9 observability/inspection, and Phase 10 security headers, safe errors, and Swagger coverage. Seed fixtures first with npm run seed:manual and keep the API, scheduler, worker, PostgreSQL, and Redis running. Creates fresh temporary API resources each run; it does not clean them up.',
     schema:
       'https://schema.getpostman.com/json/collection/v2.1.0/collection.json',
   },
@@ -289,7 +289,12 @@ pm.expect(accessSetCookie).to.be.a("string");
 pm.expect(refreshSetCookie).to.be.a("string");
 pm.expect(accessSetCookie).to.match(/;\\s*HttpOnly/i);
 pm.expect(refreshSetCookie).to.match(/;\\s*HttpOnly/i);
+pm.expect(accessSetCookie).to.match(/;\\s*Path=\\//i);
+pm.expect(refreshSetCookie).to.match(/;\\s*Path=\\/auth/i);
 pm.expect(setCookieHeaders.join(" ")).to.match(/SameSite=Lax/i);
+pm.expect(data).not.to.have.property("accessToken");
+pm.expect(data).not.to.have.property("refreshToken");
+pm.expect(JSON.stringify(data)).not.to.match(/passwordHash|refreshTokenHash|leaseToken/i);
 pm.collectionVariables.set("oldRefreshToken", refreshCookie);
 `),
         ),
@@ -2715,6 +2720,146 @@ pm.expect(Date.parse(data.data[0].occurredAt)).to.be.at.least(
           test: fail(404),
         },
       ),
+    ]),
+    folder('07 - Phase 10 API security, safe errors, and Swagger documentation', [
+      request('Root response includes baseline security headers and no-store caching', 'GET', '/', {
+        status: 200,
+        test: ok(
+          200,
+          captureData('pm.expect(data).to.eql("Welcome to flowforge API!");') +
+            `
+pm.test("Security and cache headers", () => {
+  pm.expect(pm.response.headers.get("X-Powered-By")).to.be.oneOf([undefined, null]);
+  pm.expect(pm.response.headers.get("X-Content-Type-Options")).to.eql("nosniff");
+  pm.expect(pm.response.headers.get("X-Frame-Options")).to.eql("DENY");
+  pm.expect(pm.response.headers.get("Referrer-Policy")).to.eql("no-referrer");
+  pm.expect(pm.response.headers.get("Permissions-Policy")).to.include("camera=()");
+  pm.expect(pm.response.headers.get("Cache-Control")).to.eql("no-store");
+  pm.expect(pm.response.headers.get("Content-Security-Policy")).to.eql(
+    "default-src 'none'; frame-ancestors 'none'",
+  );
+});
+`,
+        ),
+      }),
+      request('Swagger UI is served as HTML with security headers', 'GET', '/docs', {
+        status: 200,
+        test: ok(
+          200,
+          `
+pm.test("Swagger UI headers", () => {
+  pm.expect(pm.response.headers.get("Content-Type")).to.include("text/html");
+  pm.expect(pm.response.headers.get("X-Powered-By")).to.be.oneOf([undefined, null]);
+  pm.expect(pm.response.headers.get("X-Content-Type-Options")).to.eql("nosniff");
+  pm.expect(pm.response.headers.get("X-Frame-Options")).to.eql("DENY");
+  pm.expect(pm.response.headers.get("Referrer-Policy")).to.eql("no-referrer");
+});
+`,
+        ),
+      }),
+      request('OpenAPI JSON matches documented routes and security schemes', 'GET', '/docs-json', {
+        status: 200,
+        test: ok(
+          200,
+          `
+pm.test("OpenAPI document completeness", () => {
+  const document = pm.response.json();
+  pm.expect(document.openapi).to.match(/^3\./);
+  pm.expect(document.info.title).to.eql("FlowForge API");
+  pm.expect(document.info.description).to.include("Authentication");
+  pm.expect(document.components.securitySchemes.accessCookie).to.include({
+    type: "apiKey",
+    in: "cookie",
+    name: "flowforge_access",
+  });
+  const requiredPaths = [
+    "/auth/login",
+    "/auth/refresh",
+    "/organizations",
+    "/organizations/{organizationId}/workflows",
+    "/organizations/{organizationId}/workflows/{workflowId}/versions/{versionId}/publish",
+    "/organizations/{organizationId}/workflows/{workflowId}/executions",
+    "/organizations/{organizationId}/workflows/{workflowId}/executions/{executionId}/pause",
+    "/organizations/{organizationId}/workflows/{workflowId}/executions/{executionId}/approvals/{approvalId}/approve",
+    "/organizations/{organizationId}/workflows/{workflowId}/executions/{executionId}/summary",
+    "/organizations/{organizationId}/workflows/{workflowId}/executions/{executionId}/events",
+    "/health/ready",
+    "/metrics",
+  ];
+  for (const path of requiredPaths) {
+    pm.expect(document.paths[path], "missing OpenAPI path " + path).to.exist;
+    for (const [method, operation] of Object.entries(document.paths[path])) {
+      if (!["get", "post", "put", "patch", "delete"].includes(method)) continue;
+      pm.expect(operation.summary, method + " " + path + " summary").to.be.a("string").and.not.eql("");
+      pm.expect(operation.description, method + " " + path + " description").to.be.a("string").and.not.eql("");
+      pm.expect(operation.tags, method + " " + path + " tags").to.be.an("array").and.not.empty;
+      pm.expect(Object.keys(operation.responses || {}), method + " " + path + " responses").to.not.be.empty;
+    }
+  }
+  pm.expect(document.paths["/auth/logout"].post.responses["401"]).to.eql(undefined);
+  pm.expect(document.paths["/auth/logout"].post.responses["204"]).to.exist;
+  pm.expect(document.paths["/auth/logout"].post.responses["403"]).to.exist;
+  const listParams = document.paths["/organizations/{organizationId}/workflows"].get.parameters;
+  pm.expect(listParams.find((parameter) => parameter.name === "page").schema.type).to.eql("integer");
+  pm.expect(listParams.find((parameter) => parameter.name === "limit").schema.type).to.eql("integer");
+  const schemas = JSON.stringify(document.components.schemas);
+  pm.expect(schemas).to.not.match(/"leaseToken"|"passwordHash"|"refreshTokenHash"/);
+});
+`,
+        ),
+      }),
+      request('Invalid auth payload returns safe error envelope with requestId', 'POST', '/auth/login', {
+        status: 400,
+        headers: [{ key: 'X-Request-Id', value: 'postman-phase10-invalid' }],
+        body: { email: 'not-an-email', password: 'short', unexpected: true },
+        test: fail(
+          400,
+          `
+pm.test("Safe validation error envelope", () => {
+  const body = pm.response.json();
+  pm.expect(body.statusCode).to.eql(400);
+  pm.expect(body.success).to.eql(false);
+  pm.expect(body.error).to.eql("Bad Request");
+  pm.expect(body.message).to.be.an("array").and.not.empty;
+  pm.expect(body.requestId).to.eql("postman-phase10-invalid");
+  pm.expect(JSON.stringify(body)).to.not.match(/stack|prisma|at\s/i);
+  pm.expect(pm.response.headers.get("Cache-Control")).to.eql("no-store");
+});
+`,
+        ),
+      }),
+      noCookieRequest('Missing authentication returns safe 401 envelope', 'GET', '/organizations', {
+        status: 401,
+        test: fail(
+          401,
+          `
+pm.test("Safe unauthenticated error envelope", () => {
+  const body = pm.response.json();
+  pm.expect(body.statusCode).to.eql(401);
+  pm.expect(body.success).to.eql(false);
+  pm.expect(body.error).to.eql("Unauthorized");
+  pm.expect(body.message).to.be.a("string").and.not.eql("");
+  pm.expect(JSON.stringify(body)).to.not.match(/stack|at\s/i);
+});
+`,
+        ),
+      }),
+      request('Unknown route returns safe 404 envelope', 'GET', '/definitely-not-a-flowforge-route', {
+        status: 404,
+        test: fail(
+          404,
+          `
+pm.test("Safe not-found error envelope", () => {
+  const body = pm.response.json();
+  pm.expect(body.statusCode).to.eql(404);
+  pm.expect(body.success).to.eql(false);
+  pm.expect(body.error).to.eql("Not Found");
+  pm.expect(body.message).to.be.a("string").and.not.eql("");
+  pm.expect(JSON.stringify(body)).to.not.match(/stack|prisma|at\s/i);
+});
+`,
+        ),
+      }),
     ]),
   ],
 };

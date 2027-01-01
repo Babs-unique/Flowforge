@@ -1,4 +1,4 @@
-import { sanitizeFailureText } from '../../common/sanitization.js';
+import { sanitizeFailureText } from '../../common/utils/sanitization.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { UnknownTaskHandlerError } from '../handlers/task-handler.errors.js';
 
@@ -6,7 +6,7 @@ export {
   sanitizeFailureText,
   toSafeErrorMessage,
   toSafeErrorName,
-} from '../../common/sanitization.js';
+} from '../../common/utils/sanitization.js';
 
 export type TaskFailureCategory =
   | 'handler'

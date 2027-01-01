@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { SuperTest, Test } from 'supertest';
-import type { PrismaService } from '../../src/prisma/prisma.service.js';
+import type { PrismaService } from '../../src/prisma/services/prisma.service.js';
 import {
   OrganizationRole,
   WorkflowVersionStatus,

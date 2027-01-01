@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { INestApplicationContext } from '@nestjs/common';
-import { HealthService } from '../../observability/health.service.js';
+import { HealthService } from '../../observability/health/health.service.js';
 
 export const WORKER_SHUTDOWN_SIGNALS = ['SIGTERM', 'SIGINT'] as const;
 

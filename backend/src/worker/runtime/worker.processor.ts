@@ -5,22 +5,22 @@ import type { Job } from 'bullmq';
 import {
   TASK_EXECUTION_JOB,
   TASK_EXECUTION_QUEUE,
-} from '../../scheduler/scheduler.constants.js';
+} from '../../scheduler/constants/scheduler.constants.js';
 import { TaskHandlerRegistry } from '../handlers/task-handler-registry.service.js';
 import type { TaskHandlerContext } from '../handlers/task-handler.interface.js';
 import {
   toSafeErrorMessage,
   toSafeErrorName,
-} from '../../common/sanitization.js';
+} from '../../common/utils/sanitization.js';
 import {
   runWithObservabilityContext,
   sanitizeIdentifier,
   updateObservabilityContext,
-} from '../../observability/context.js';
+} from '../../observability/context/context.js';
 import {
   recordWorkerFailure,
   recordWorkerJob,
-} from '../../observability/metrics.js';
+} from '../../observability/metrics/metrics.js';
 import {
   TaskCancellationRequestedError,
   TaskExecutionPersistenceError,

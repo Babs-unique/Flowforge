@@ -3,9 +3,9 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
 import type { AuthenticatedRequest } from '../types/authenticated-request.js';
-import { ACCESS_COOKIE_NAME } from '../auth.cookies.js';
+import { ACCESS_COOKIE_NAME } from '../services/auth.cookies.js';
 import { AccessTokenGuard } from './access-token.guard.js';
-import { PrismaService } from '../../prisma/prisma.service.js';
+import { PrismaService } from '../../prisma/services/prisma.service.js';
 
 const ACCESS_SECRET = 'guard-access-secret-that-is-at-least-32-bytes';
 

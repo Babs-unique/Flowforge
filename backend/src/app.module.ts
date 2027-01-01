@@ -7,7 +7,7 @@ import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { AuthModule } from './auth/auth.module.js';
 import { TrustedOriginGuard } from './auth/guards/trusted-origin.guard.js';
-import { validateEnvironment } from './config/env.validation.js';
+import { validateEnvironment } from './config/env/env.validation.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { OrganizationsModule } from './organizations/organizations.module.js';
 import { TasksModule } from './tasks/tasks.module.js';
@@ -16,9 +16,9 @@ import { GraphModule } from './graph/graph.module.js';
 import { ExecutionsModule } from './executions/executions.module.js';
 import { ApprovalsModule } from './approvals/approvals.module.js';
 import { DependencyModule } from './dependency/dependency.module.js';
-import { ObservabilityController } from './observability/observability.controller.js';
-import { ObservabilityModule } from './observability/observability.module.js';
-import { RequestContextMiddleware } from './observability/request-context.middleware.js';
+import { ObservabilityController } from './observability/controllers/observability.controller.js';
+import { ObservabilityModule } from './observability/core/observability.module.js';
+import { RequestContextMiddleware } from './observability/logging/request-context.middleware.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 

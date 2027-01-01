@@ -10,11 +10,11 @@ import { OrganizationsModule } from '../organizations/organizations.module.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
 import { TasksModule } from '../tasks/tasks.module.js';
 import { WorkflowsModule } from '../workflows/workflows.module.js';
-import { OutboxPublisherService } from './outbox-publisher.service.js';
-import { SchedulerLoopService } from './scheduler-loop.service.js';
+import { OutboxPublisherService } from './outbox/outbox-publisher.service.js';
+import { SchedulerLoopService } from './engine/scheduler-loop.service.js';
 import { SchedulerModule } from './scheduler.module.js';
-import { SchedulerService } from './scheduler.service.js';
-import { SchedulerShutdownService } from './scheduler-shutdown.service.js';
+import { SchedulerService } from './engine/scheduler.service.js';
+import { SchedulerShutdownService } from './shutdown/scheduler-shutdown.service.js';
 
 async function importedModules(value: unknown): Promise<unknown[]> {
   const imports = Reflect.getMetadata('imports', value);

@@ -2,11 +2,11 @@ import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { SchedulerModule } from './scheduler/scheduler.module.js';
-import { enableSchedulerShutdownHooks } from './scheduler/scheduler-shutdown.service.js';
-import { toSafeErrorMessage, toSafeErrorName } from './common/sanitization.js';
-import { HealthService } from './observability/health.service.js';
-import { ObservabilityService } from './observability/observability.service.js';
-import { startStandaloneHealthServer } from './observability/standalone-health-server.js';
+import { enableSchedulerShutdownHooks } from './scheduler/shutdown/scheduler-shutdown.service.js';
+import { toSafeErrorMessage, toSafeErrorName } from './common/utils/sanitization.js';
+import { HealthService } from './observability/health/health.service.js';
+import { ObservabilityService } from './observability/core/observability.service.js';
+import { startStandaloneHealthServer } from './observability/health/standalone-health-server.js';
 
 const app = await NestFactory.createApplicationContext(SchedulerModule, {
   bufferLogs: true,

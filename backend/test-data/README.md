@@ -143,8 +143,17 @@ The collection covers every currently implemented HTTP route:
   events endpoints, safe worker/lease fields without lease tokens, sanitized
   event payloads, keyset cursor continuation without duplicates, invalid/unknown
   cursor and filter validation, and cross-tenant `404` isolation. The Phase 9
-  folder runs last because it inspects the completed Phase 8 branching execution
-  and requires the scheduler and worker health servers running alongside the API.
+  folder inspects the completed Phase 8 branching execution and requires the
+  scheduler and worker health servers running alongside the API.
+- Phase 10 API security and documentation: baseline security headers, no-store
+  cache policy and restrictive CSP on root/error responses, Swagger UI HTML and
+  `/docs-json` route/security/summary/response/schema checks, safe validation
+  error envelopes with echoed `x-request-id`, safe unauthenticated 401 envelopes,
+  and JSON 404 envelopes for unknown routes. Cookie path/HttpOnly/SameSite
+  assertions and no-token/no-hash response checks are also exercised during
+  registration. Rate-limit 429 and production-only CSRF rejection are covered by
+  the E2E security suite rather than mutating the live default NODE_ENV during
+  the manual collection.
 
 It also exercises invalid DTOs and UUIDs, authentication failures, membership
 authorization and tenant isolation, cyclic publishing rejection, draft,

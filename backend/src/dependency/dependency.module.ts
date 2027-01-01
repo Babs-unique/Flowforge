@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { DependencyService } from './dependency.service.js';
+import { DependencyService } from './services/dependency.service.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
 
 // DependencyModule exports dependency-evaluation policy; SchedulerService uses

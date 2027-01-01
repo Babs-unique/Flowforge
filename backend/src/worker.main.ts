@@ -3,10 +3,10 @@ import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { WorkerModule } from './worker/worker.module.js';
 import { enableWorkerShutdownHooks } from './worker/runtime/worker-shutdown.service.js';
-import { toSafeErrorMessage, toSafeErrorName } from './common/sanitization.js';
-import { HealthService } from './observability/health.service.js';
-import { ObservabilityService } from './observability/observability.service.js';
-import { startStandaloneHealthServer } from './observability/standalone-health-server.js';
+import { toSafeErrorMessage, toSafeErrorName } from './common/utils/sanitization.js';
+import { HealthService } from './observability/health/health.service.js';
+import { ObservabilityService } from './observability/core/observability.service.js';
+import { startStandaloneHealthServer } from './observability/health/standalone-health-server.js';
 
 const app = await NestFactory.createApplicationContext(WorkerModule, {
   bufferLogs: true,
